@@ -293,28 +293,18 @@ async fn optimize_tunnel(
     if nodes.is_empty() {
         return;
     }
-    match state
-        .tunnel
-        .optimize_with_nodes(&nodes, "测速后节点优化")
-        .await
-    {
-        Ok(status) => {
-            state.logs.info(
-                "tunnel",
-                format!(
-                    "已注入最优边缘节点（{trigger}）：{}",
-                    if status.edges.is_empty() {
-                        "自动选择".to_string()
-                    } else {
-                        status.edges.join(", ")
-                    }
-                ),
-            );
-        }
-        Err(err) => {
-            state
-                .logs
-                .warn("tunnel", format!("隧道节点优化失败：{err}"));
-        }
-    }
+    // 当前 cloudflared 已不接受 --edge，隧道边缘由官方自动调度。这里只记录
+    // 测速优选结果（DNS 模块已按平均延迟升序写入 A 记录），不再重启隧道，
+    // 避免每次定时任务都造成一次无意义的连接中断。
+    state.logs.info(
+        "tunnel",
+        format!(
+            "测速优选已记录（{trigger}）：{}；Cloudflare 边缘由 cloudflared 自动选择，不重启隧道",
+            nodes
+                .iter()
+                .map(|node| node.ip.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    );
 }

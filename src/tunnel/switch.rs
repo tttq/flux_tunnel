@@ -47,7 +47,7 @@ pub async fn hot_switch(
         logs.info(
             "tunnel",
             format!(
-                "平滑切换成功：{}，当前边节点 {}",
+                "平滑切换成功：{}，当前边缘节点 {}",
                 candidate.id,
                 if edges.is_empty() {
                     "自动".to_string()

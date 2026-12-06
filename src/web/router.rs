@@ -107,6 +107,20 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/tunnel/restart", post(handler::tunnel::restart))
         .route("/tunnel/optimize", post(handler::tunnel::optimize))
         .route("/tunnel/token", post(handler::tunnel::save_token))
+        .route("/tunnel/api-token", post(handler::tunnel::save_api_token))
+        .route("/tunnel/cloudflare", get(handler::tunnel::cloudflare_info))
+        .route(
+            "/tunnel/cloudflare/tunnels",
+            get(handler::tunnel::cloudflare_tunnels),
+        )
+        .route(
+            "/tunnel/cloudflare/tunnels/{tunnel_id}",
+            get(handler::tunnel::cloudflare_tunnel_detail),
+        )
+        .route(
+            "/tunnel/cloudflare/use",
+            post(handler::tunnel::use_cloudflare_tunnel),
+        )
         .route("/tunnel/logs", get(handler::tunnel::logs))
         .route("/tunnel/ops", get(handler::tunnel::ops))
         .route("/tunnel/install", post(handler::tunnel::install))

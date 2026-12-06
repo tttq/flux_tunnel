@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "1.0.2",
   "server": {
     "listen": "0.0.0.0",
     "port": 8710,
@@ -44,6 +44,7 @@
   },
   "cloudflare": {
     "api_token_enc": "",
+    "account_id": "",
     "zones": []
   },
   "tunnel": {

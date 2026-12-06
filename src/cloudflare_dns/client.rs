@@ -33,6 +33,45 @@ pub struct CfZone {
     pub status: String,
     #[serde(default)]
     pub paused: bool,
+    #[serde(default)]
+    pub account: Option<CfAccountRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CfAccountRef {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// Cloudflare Tunnel（远程管理隧道）的摘要信息。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CfTunnel {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub created_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub connections: Vec<CfTunnelConnection>,
+    /// `cloudflare` 表示 ingress 在 Cloudflare 侧远程管理；`local` 表示读取本地配置。
+    #[serde(default)]
+    pub config_src: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CfTunnelConnection {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub client_version: String,
+    #[serde(default)]
+    pub colo_name: String,
+    #[serde(default)]
+    pub opened_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -139,6 +178,50 @@ impl CfClient {
         } else {
             result.status
         })
+    }
+
+    /// 读取账号下指定隧道的信息（名称、状态、连接）。
+    pub async fn get_tunnel(&self, account_id: &str, tunnel_id: &str) -> AppResult<CfTunnel> {
+        let path = format!(
+            "/accounts/{}/cfd_tunnel/{}",
+            urlencoding(account_id.trim()),
+            urlencoding(tunnel_id.trim())
+        );
+        self.send(Method::GET, &path, None).await
+    }
+
+    /// 列出账号下未删除的 Cloudflare Tunnel（最多 100 条，足够单账号使用）。
+    pub async fn list_tunnels(&self, account_id: &str) -> AppResult<Vec<CfTunnel>> {
+        let path = format!(
+            "/accounts/{}/cfd_tunnel?is_deleted=false&per_page=100",
+            urlencoding(account_id.trim())
+        );
+        self.send(Method::GET, &path, None).await
+    }
+
+    /// 读取指定隧道的 Tunnel Token。该接口需要 `Cloudflare Tunnel:Write`，
+    /// 只读账号会得到鉴权错误；不要在展示列表时批量调用。
+    pub async fn get_tunnel_token(&self, account_id: &str, tunnel_id: &str) -> AppResult<String> {
+        let path = format!(
+            "/accounts/{}/cfd_tunnel/{}/token",
+            urlencoding(account_id.trim()),
+            urlencoding(tunnel_id.trim())
+        );
+        self.send(Method::GET, &path, None).await
+    }
+
+    /// 读取隧道的远程配置（ingress / originRequest 等）。
+    pub async fn get_tunnel_configuration(
+        &self,
+        account_id: &str,
+        tunnel_id: &str,
+    ) -> AppResult<Value> {
+        let path = format!(
+            "/accounts/{}/cfd_tunnel/{}/configurations",
+            urlencoding(account_id.trim()),
+            urlencoding(tunnel_id.trim())
+        );
+        self.send(Method::GET, &path, None).await
     }
 
     /// 拉取账号下全部 Zone（自动翻页）。

@@ -16,6 +16,7 @@ build-check.log
 run-test.err.log
 /build/
 /dist/
+/vendor/
 __pycache__/
 *.pyc
 

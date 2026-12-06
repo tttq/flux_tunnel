@@ -58,14 +58,14 @@ impl TunnelProcess {
         binary: &Path,
         cfg: &TunnelConfig,
         token: &str,
-        edges: &[String],
+        _edges: &[String],
         logs: Arc<LogStore>,
         generation: u64,
     ) -> AppResult<Arc<Self>> {
         if token.trim().is_empty() {
             return Err(AppError::bad_request("隧道 Token 为空"));
         }
-        let args = build_args(cfg, edges);
+        let args = build_args(cfg, &[]);
         let mut command = Command::new(binary);
         command
             .args(&args)
@@ -92,7 +92,7 @@ impl TunnelProcess {
             pid,
             started_at: Utc::now(),
             args: args.clone(),
-            edges: edges.to_vec(),
+            edges: Vec::new(),
             protocol: cfg.protocol.clone(),
             child: AsyncMutex::new(Some(child)),
             healthy: AtomicBool::new(false),
@@ -115,13 +115,8 @@ impl TunnelProcess {
         logs.info(
             "tunnel",
             format!(
-                "cloudflared 已启动：pid={pid}，协议={}，边节点={}",
-                cfg.protocol,
-                if edges.is_empty() {
-                    "自动".to_string()
-                } else {
-                    edges.join(", ")
-                }
+                "cloudflared 已启动：pid={pid}，协议={}，边缘节点由 cloudflared 自动选择",
+                cfg.protocol
             ),
         );
         Ok(process)

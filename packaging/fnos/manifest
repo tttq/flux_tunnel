@@ -10,4 +10,4 @@ desktop_applaunchname=flux_tunnel.main
 service_port=8710
 checkport=true
 ctl_stop=true
-changelog=项目标识统一为 flux_tunnel，新增 fnOS 桌面 iframe 入口与 GitHub Actions 多平台构建。
+changelog=新增内网穿透页 Cloudflare 隧道列表、Account ID 配置与应用路由只读展示；支持从 Cloudflare 读取 Tunnel Token 一键切换；保留延迟优先测速、内置 cloudflared 与参数修复。

@@ -2,6 +2,53 @@
 
 本项目遵循语义化版本。日期使用本地时区。
 
+## [1.0.2] - 2026-12-06
+
+### 新增
+
+- 新增「内网穿透 · Cloudflare 隧道与应用路由」面板：从 Cloudflare 账号读取隧道列表，展示隧道名称、ID、状态、连接数、配置来源和是否为当前隧道。
+- 新增 Cloudflare **Account ID** 配置项：可在凭证弹窗中单独保存，也可从 Tunnel Token 自动解析；列出账号隧道不再强制依赖当前 Tunnel Token。
+- 新增应用路由（ingress / Public Hostname）只读视图：选择隧道后展示 `hostname → path → service`，并标注 `originRequest` 与默认 catch-all 规则。
+- 新增「使用此隧道」操作：调用 Cloudflare Tunnel Token 接口读取 Token 并加密保存为当前连接凭证；读取 Token 需要 `Cloudflare Tunnel:Write`，只读账号会提示手动复制。隧道运行中会提示并在保存后重启生效。
+- 新增三种接口：`GET /api/tunnel/cloudflare/tunnels`、`GET /api/tunnel/cloudflare/tunnels/{id}`、`POST /api/tunnel/cloudflare/use`。
+
+### 变更
+
+- 侧边栏与页面标题「隧道管理」调整为「内网穿透」，Cloudflare 配置与隧道列表置于页面首屏。
+- `TunnelCloudflareInfo` 的 `account_id` 优先读取配置中的 Account ID，不再只从 Tunnel Token 解析。
+- 凭证弹窗升级为「Cloudflare 凭证与 Account ID」，保存账号 API Token 时同步接受可选的 Account ID。
+
+### 说明
+
+- 应用路由当前为只读展示，新增、修改或删除请到 Cloudflare Zero Trust → Networks → Tunnels → Public Hostname；本程序不会改动线上 ingress。
+- 「使用此隧道」走 Cloudflare 独立的 `/cfd_tunnel/{id}/token` 接口，需要 `Cloudflare Tunnel:Write`；如果账号只有只读权限，界面会提示手动复制 Tunnel Token，而不是静默失败。
+
+## [1.0.1] - 2026-12-06
+
+### 新增
+
+- 隧道页新增「Cloudflare 凭证」弹窗，同时维护 Tunnel Token（连接凭证）与账号 API Token（管理凭证），并说明两者用途和最小权限；账号 API Token 复用 DNS 更新凭证，至少需 `Cloudflare Tunnel:Read`。
+- 新增 Tunnel Token 结构校验：保存前解析 base64url JSON 中的账号 ID 与隧道 ID，误填 API Token 时直接给出明确提示。
+- 新增隧道 Cloudflare 信息接口：通过账号 API 读取隧道名称、状态、连接数与远程 ingress 规则，并在隧道页展示。
+- 隧道页新增「运行参数」弹窗，可直接切换 `auto` / `HTTP/2` / `QUIC（HTTP/3）` 与日志级别，保存后可立即重启生效。
+- 各平台发行包与 fnOS FPK 内置对应架构的 cloudflared；首次启动不再依赖 GitHub 下载。
+- 新增 cloudflared 版本检查与更新提示：显示当前版本、来源（内置/托管/系统/自定义）和最新版本；发现新版可直接更新，隧道运行中会先停止并在完成后自动拉起。
+- 新增二进制来源优先级：`CFT_CLOUDFLARED_PATH` > 数据目录托管版本 > 安装包内置版本 > 系统 PATH。
+
+### 变更
+
+- 测速排序改为 **平均延迟升序 > 丢包率升序 > 下载速度降序 > IP**，DNS 更新优先选择延迟最低的节点；下载速度不再压过延迟。
+- 隧道启动参数重写为 `cloudflared tunnel --no-autoupdate [--protocol ...] [--loglevel ...] [--metrics ...] run`，父命令参数严格位于 `run` 之前。
+- 当前 cloudflared 已移除 `--edge` / `--connections`，程序不再注入这两个参数；边缘节点和连接数由 cloudflared 自动管理。
+- 定时测速后的隧道任务只记录优选结果，不再为“切换边缘”重启隧道，避免周期性断线；隧道页相应移除节点优化入口。
+- 界面版本号、侧边栏标识与登录页品牌统一为 `flux_tunnel` / v1.0.1。
+
+### 修复
+
+- 修复 cloudflared 参数顺序错误导致进程启动即退出（`flag provided but not defined: -loglevel`），以及 `--connections`、`--edge` 被当前版本拒绝的问题。
+- 修复隧道未配置 Token 时错误提示“检查账号 API”的误导性按钮；未配置凭证时现在直接提示两类 Token 的用途并提供配置入口。
+- 修复「安装 / 更新 cloudflared」按钮误用强制重下载、隧道运行中更新必然失败的问题；更新流程会按需停止并自动恢复隧道。
+
 ## [Unreleased]
 
 ### 新增

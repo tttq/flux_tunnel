@@ -85,7 +85,7 @@
                 '<input class="topcoat-text-input topcoat-text-input--mono" id="dns-token" type="password" placeholder="粘贴 Cloudflare API Token" autocomplete="off">' +
                 '<button class="topcoat-button topcoat-button--cta" data-act="save-token" type="submit">保存并验证</button>' +
               '</div>' +
-              '<div class="topcoat-hint">权限需包含 <span class="topcoat-code">Zone:Read</span> 与 <span class="topcoat-code">DNS:Edit</span>。保存前会调用 Cloudflare 校验，验证通过后加密落盘。</div>' +
+              '<div class="topcoat-hint">权限需包含 <span class="topcoat-code">Zone:Read</span> 与 <span class="topcoat-code">DNS:Edit</span>；如需在「内网穿透」读取隧道名称、路由与配置，再勾选 <span class="topcoat-code">Cloudflare Tunnel:Read</span>（同一账号 API Token 可共用）。保存前会调用 Cloudflare 校验，验证通过后加密落盘。</div>' +
             '</form>' +
             '<div class="mt-12"><a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener" class="fs-11" style="display:inline-flex;align-items:center;gap:5px;">前往 Cloudflare 创建 Token' + CFT.icon('external', 'inline-icon') + '</a></div>' +
           '</div>';

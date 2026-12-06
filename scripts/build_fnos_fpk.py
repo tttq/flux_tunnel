@@ -24,6 +24,7 @@ SERVICE_PORT = "8710"
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", required=True, help="Path to the Linux executable")
+    parser.add_argument("--cloudflared", help="Path to the Linux cloudflared binary bundled in FPK")
     parser.add_argument("--arch", required=True, choices=["x86", "arm"])
     parser.add_argument("--version", required=True)
     parser.add_argument("--fnpack", required=True, help="Path to fnpack 1.3.4+")
@@ -65,7 +66,9 @@ def normalize_unsigned_fpk(path: Path) -> None:
             for member in app_source.getmembers():
                 normalized = copy.copy(member)
                 normalized.mode = (
-                    0o755 if member.isdir() or member.name == APP_NAME else 0o644
+                    0o755
+                    if member.isdir() or member.name in (APP_NAME, "cloudflared")
+                    else 0o644
                 )
                 data = app_source.extractfile(member).read() if member.isfile() else None
                 app_archive.addfile(normalized, io.BytesIO(data) if data is not None else None)
@@ -118,7 +121,7 @@ def normalize_unsigned_fpk(path: Path) -> None:
     temporary.replace(path)
 
 
-def verify_package(stage: Path, version: str, arch: str) -> None:
+def verify_package(stage: Path, version: str, arch: str, with_cloudflared: bool) -> None:
     manifest = stage / "manifest"
     require_file(manifest)
     values: dict[str, str] = {}
@@ -169,6 +172,8 @@ def verify_package(stage: Path, version: str, arch: str) -> None:
         stage / "app" / "static" / "index.html",
     ):
         require_file(required)
+    if with_cloudflared:
+        require_file(stage / "app" / "cloudflared")
 
     for script in (stage / "cmd").iterdir():
         if script.is_file():
@@ -200,12 +205,17 @@ def main() -> None:
     app_dir = stage / "app"
     shutil.copy2(binary, app_dir / APP_NAME)
     chmod_executable(app_dir / APP_NAME)
+    if args.cloudflared:
+        cloudflared = Path(args.cloudflared).expanduser().resolve()
+        require_file(cloudflared)
+        shutil.copy2(cloudflared, app_dir / "cloudflared")
+        chmod_executable(app_dir / "cloudflared")
     shutil.copytree(repo_root / "static", app_dir / "static")
     shutil.copy2(repo_root / "config" / "config.default.json", app_dir / "config.default.json")
     shutil.copy2(repo_root / "LICENSE", stage / "LICENSE")
     shutil.copy2(repo_root / "DEPLOYMENT.md", app_dir / "DEPLOYMENT.md")
 
-    verify_package(stage, version, args.arch)
+    verify_package(stage, version, args.arch, bool(args.cloudflared))
 
     cmd = [str(fnpack), "build"]
     if args.sign_key and args.sign_cert:

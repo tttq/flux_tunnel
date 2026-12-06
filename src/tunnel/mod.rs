@@ -5,6 +5,7 @@ pub mod config;
 pub mod health;
 pub mod process;
 pub mod switch;
+pub mod token;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -14,8 +15,10 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, RwLock};
 
+use crate::cloudflare_dns::client::{CfClient, CfTunnel};
 use crate::common::error::{AppError, AppResult};
 use crate::common::log::{LogEntry, LogStore};
 use crate::common::utils::{atomic_write, short_id};
@@ -48,6 +51,7 @@ pub struct TunnelStatus {
     pub connected_edges: Vec<String>,
     pub connections: usize,
     pub protocol: String,
+    pub loglevel: String,
     pub configured_connections: u32,
     pub configured_edges: usize,
     pub requests_total: Option<u64>,
@@ -55,7 +59,134 @@ pub struct TunnelStatus {
     pub last_error: Option<String>,
     pub binary_path: Option<String>,
     pub binary_version: Option<String>,
+    pub binary_source: Option<String>,
     pub auto_optimize: bool,
+}
+
+/// Cloudflare 账号侧隧道信息。Tunnel Token 足以启动连接，但要读取隧道名称、
+/// 状态与配置，必须额外配置具备 Cloudflare Tunnel:Read 权限的 API Token。
+#[derive(Debug, Clone, Serialize)]
+pub struct TunnelCloudflareInfo {
+    pub tunnel_token_set: bool,
+    pub api_token_set: bool,
+    pub account_id: Option<String>,
+    pub tunnel_id: Option<String>,
+    pub tunnel_name: Option<String>,
+    pub tunnel_status: Option<String>,
+    pub connections: usize,
+    pub configuration_loaded: bool,
+    pub ingress_rules: usize,
+    pub error: Option<String>,
+}
+
+/// Cloudflare 账号下的隧道摘要，用于「内网穿透」列表。
+#[derive(Debug, Clone, Serialize)]
+pub struct CloudflareTunnelSummary {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub created_at: Option<DateTime<Utc>>,
+    pub connections: usize,
+    pub config_src: String,
+    pub is_current: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CloudflareTunnelList {
+    pub account_id: String,
+    pub current_tunnel_id: Option<String>,
+    pub tunnels: Vec<CloudflareTunnelSummary>,
+}
+
+/// Cloudflare 隧道的一条 ingress（应用路由）。
+#[derive(Debug, Clone, Serialize)]
+pub struct CloudflareIngressRule {
+    pub hostname: Option<String>,
+    pub path: Option<String>,
+    pub service: String,
+    pub origin_request: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CloudflareTunnelDetail {
+    pub account_id: String,
+    pub tunnel: CloudflareTunnelSummary,
+    pub routes: Vec<CloudflareIngressRule>,
+    pub config_loaded: bool,
+    pub token_available: bool,
+    pub error: Option<String>,
+}
+
+fn summarize_tunnel(tunnel: CfTunnel, current_id: Option<&str>) -> CloudflareTunnelSummary {
+    let config_src = if tunnel.config_src.trim().is_empty() {
+        "unknown".to_string()
+    } else {
+        tunnel.config_src
+    };
+    CloudflareTunnelSummary {
+        is_current: current_id.is_some_and(|id| id == tunnel.id.as_str()),
+        id: tunnel.id,
+        name: tunnel.name,
+        status: tunnel.status,
+        created_at: tunnel.created_at,
+        connections: tunnel.connections.len(),
+        config_src,
+    }
+}
+
+/// 将 Cloudflare `configurations` 响应转换为路由列表，兼容
+/// `{config:{ingress:[...]}}` 与直接 `{ingress:[...]}` 两种返回结构。
+fn parse_ingress_rules(value: &Value) -> Vec<CloudflareIngressRule> {
+    let rules = value
+        .pointer("/config/ingress")
+        .or_else(|| value.get("ingress"))
+        .and_then(Value::as_array);
+    rules
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let service = item
+                        .get("service")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string();
+                    if service.is_empty() {
+                        return None;
+                    }
+                    let hostname = item
+                        .get("hostname")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_string);
+                    let path = item
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_string);
+                    let origin_request = item
+                        .get("originRequest")
+                        .or_else(|| item.get("origin_request"))
+                        .cloned()
+                        .filter(|value| {
+                            value
+                                .as_object()
+                                .map(|object| !object.is_empty())
+                                .unwrap_or(false)
+                        });
+                    Some(CloudflareIngressRule {
+                        hostname,
+                        path,
+                        service,
+                        origin_request,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 struct Runtime {
@@ -95,17 +226,18 @@ impl TunnelManager {
         };
         ops.truncate(200);
         let data_dir = config.data_dir().to_path_buf();
-        let local_binary = binary::local_path(&data_dir);
-        let (binary_path, binary_version) = if local_binary.is_file() {
-            let version = tokio::fs::read_to_string(data_dir.join("bin").join("version.txt"))
-                .await
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            (Some(local_binary), version)
-        } else {
-            (None, None)
-        };
+        let (binary_path, binary_version) =
+            if let Some((path, _)) = binary::resolve_existing(&config) {
+                let version = binary::detect_version(&path).await.or_else(|| {
+                    std::fs::read_to_string(data_dir.join("bin").join("version.txt"))
+                        .ok()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                });
+                (Some(path), version)
+            } else {
+                (None, None)
+            };
         Arc::new(Self {
             config,
             logs,
@@ -137,10 +269,225 @@ impl TunnelManager {
         Ok(path)
     }
 
-    pub async fn binary_info(&self) -> AppResult<(String, Option<String>)> {
-        let path = self.ensure_binary(false).await?;
-        let version = self.binary_version.read().await.clone();
-        Ok((path.display().to_string(), version))
+    pub async fn binary_info(&self) -> AppResult<binary::BinaryInfo> {
+        let info = binary::binary_info(&self.config, &self.logs).await?;
+        if let Some(path) = info.path.as_deref() {
+            *self.binary_path.write().await = Some(PathBuf::from(path));
+        }
+        if info.version.is_some() {
+            *self.binary_version.write().await = info.version.clone();
+        }
+        Ok(info)
+    }
+
+    /// 通过 Tunnel Token 中的账号/隧道 ID 读取 Cloudflare 侧隧道名称与状态。
+    /// 该操作只读，不依赖 cloudflared 进程是否已启动。
+    pub async fn cloudflare_info(&self) -> TunnelCloudflareInfo {
+        let cfg = self.config.snapshot().await;
+        let mut info = TunnelCloudflareInfo {
+            tunnel_token_set: !cfg.tunnel.token_enc.trim().is_empty(),
+            api_token_set: !cfg.cloudflare.api_token_enc.trim().is_empty(),
+            account_id: if cfg.cloudflare.account_id.trim().is_empty() {
+                None
+            } else {
+                Some(cfg.cloudflare.account_id.trim().to_string())
+            },
+            tunnel_id: None,
+            tunnel_name: None,
+            tunnel_status: None,
+            connections: 0,
+            configuration_loaded: false,
+            ingress_rules: 0,
+            error: None,
+        };
+
+        let tunnel_token = match self.config.tunnel_token().await {
+            Ok(token) => token,
+            Err(error) => {
+                info.error = Some(error.to_string());
+                return info;
+            }
+        };
+        let claims = match token::parse_tunnel_token(&tunnel_token) {
+            Ok(claims) => claims,
+            Err(error) => {
+                info.error = Some(error.to_string());
+                return info;
+            }
+        };
+        info.account_id = Some(claims.a.clone());
+        info.tunnel_id = Some(claims.t.clone());
+
+        if !info.api_token_set {
+            info.error = Some(
+                "尚未配置 Cloudflare 账号 API Token。Tunnel Token 只负责连接，读取隧道名称与配置需要额外配置具备 Cloudflare Tunnel:Read 权限的 API Token。"
+                    .to_string(),
+            );
+            return info;
+        }
+
+        let token = match self.config.cf_token().await {
+            Ok(token) => token,
+            Err(error) => {
+                info.error = Some(error.to_string());
+                return info;
+            }
+        };
+        let client = CfClient::new(token);
+        match client.get_tunnel(&claims.a, &claims.t).await {
+            Ok(tunnel) => {
+                info.tunnel_name = Some(tunnel.name);
+                info.tunnel_status = Some(tunnel.status);
+                info.connections = tunnel.connections.len();
+            }
+            Err(error) => {
+                info.error = Some(format!(
+                    "读取 Cloudflare 隧道信息失败：{error}。请确认账号 API Token 具备 Cloudflare Tunnel:Read 权限"
+                ));
+                return info;
+            }
+        }
+
+        // 配置读取失败不影响隧道名称展示，单独保留提示即可。
+        if let Ok(config) = client.get_tunnel_configuration(&claims.a, &claims.t).await {
+            info.configuration_loaded = true;
+            let ingress = config
+                .get("config")
+                .and_then(|value| value.get("ingress"))
+                .or_else(|| config.get("ingress"))
+                .and_then(|value| value.as_array());
+            info.ingress_rules = ingress.map(|rules| rules.len()).unwrap_or(0);
+        }
+        info
+    }
+
+    /// 当前 Tunnel Token 所属账号 ID；优先使用配置中的 Account ID。
+    pub async fn cloudflare_account_id(&self) -> AppResult<String> {
+        let cfg = self.config.snapshot().await;
+        if !cfg.cloudflare.account_id.trim().is_empty() {
+            return Ok(cfg.cloudflare.account_id.trim().to_string());
+        }
+        let token =
+            match self.config.tunnel_token().await {
+                Ok(token) => token,
+                Err(_) => return Err(AppError::bad_request(
+                    "尚未配置 Cloudflare Account ID，且没有 Tunnel Token 可解析；请填写 Account ID",
+                )),
+            };
+        let claims = token::parse_tunnel_token(&token)?;
+        Ok(claims.a)
+    }
+
+    async fn current_tunnel_claims(&self) -> Option<token::TunnelTokenClaims> {
+        let token = self.config.tunnel_token().await.ok()?;
+        token::parse_tunnel_token(&token).ok()
+    }
+
+    /// 列出 Cloudflare 账号下的所有 Tunnel，用于「内网穿透」选择。
+    pub async fn list_cloudflare_tunnels(&self) -> AppResult<CloudflareTunnelList> {
+        let cfg = self.config.snapshot().await;
+        if cfg.cloudflare.api_token_enc.trim().is_empty() {
+            return Err(AppError::bad_request(
+                "尚未配置 Cloudflare 账号 API Token，无法读取隧道列表",
+            ));
+        }
+        let account_id = self.cloudflare_account_id().await?;
+        let api_token = self.config.cf_token().await?;
+        let client = CfClient::new(api_token);
+        let tunnels = client.list_tunnels(&account_id).await?;
+        let current_id = self.current_tunnel_claims().await.map(|claims| claims.t);
+        let items = tunnels
+            .into_iter()
+            .map(|tunnel| summarize_tunnel(tunnel, current_id.as_deref()))
+            .collect();
+        Ok(CloudflareTunnelList {
+            account_id,
+            current_tunnel_id: current_id,
+            tunnels: items,
+        })
+    }
+
+    /// 读取指定隧道及其远程 ingress（应用路由）。
+    pub async fn cloudflare_tunnel_detail(
+        &self,
+        tunnel_id: &str,
+    ) -> AppResult<CloudflareTunnelDetail> {
+        let tunnel_id = tunnel_id.trim();
+        if tunnel_id.is_empty() {
+            return Err(AppError::bad_request("隧道 ID 不能为空"));
+        }
+        let cfg = self.config.snapshot().await;
+        if cfg.cloudflare.api_token_enc.trim().is_empty() {
+            return Err(AppError::bad_request(
+                "尚未配置 Cloudflare 账号 API Token，无法读取隧道详情",
+            ));
+        }
+        let account_id = self.cloudflare_account_id().await?;
+        let api_token = self.config.cf_token().await?;
+        let client = CfClient::new(api_token);
+        let tunnel = client.get_tunnel(&account_id, tunnel_id).await?;
+        let current_id = self.current_tunnel_claims().await.map(|claims| claims.t);
+        let summary = summarize_tunnel(tunnel, current_id.as_deref());
+        let mut routes = Vec::new();
+        let mut config_loaded = false;
+        let mut error = None;
+        match client
+            .get_tunnel_configuration(&account_id, tunnel_id)
+            .await
+        {
+            Ok(value) => {
+                config_loaded = true;
+                routes = parse_ingress_rules(&value);
+            }
+            Err(err) => {
+                error = Some(format!(
+                    "读取 ingress 配置失败：{err}。请确认 API Token 具备 Cloudflare Tunnel:Read 权限，且该隧道使用 Cloudflare 远程配置"
+                ));
+            }
+        }
+        // 读取 Token 需要 Cloudflare Tunnel:Write；只读账号在这里失败不影响路由展示。
+        let token_available = client
+            .get_tunnel_token(&account_id, tunnel_id)
+            .await
+            .map(|token| !token.trim().is_empty())
+            .unwrap_or(false);
+        Ok(CloudflareTunnelDetail {
+            account_id,
+            tunnel: summary,
+            routes,
+            config_loaded,
+            token_available,
+            error,
+        })
+    }
+
+    /// 使用 Cloudflare 返回的 Tunnel Token 切换当前隧道。不会自动重启进程，
+    /// 由前端在确认后调用 restart，避免静默中断正在运行的连接。
+    pub async fn use_cloudflare_tunnel(&self, tunnel_id: &str) -> AppResult<TunnelStatus> {
+        let tunnel_id = tunnel_id.trim();
+        if tunnel_id.is_empty() {
+            return Err(AppError::bad_request("隧道 ID 不能为空"));
+        }
+        let account_id = self.cloudflare_account_id().await?;
+        let api_token = self.config.cf_token().await?;
+        let client = CfClient::new(api_token);
+        let tunnel = client.get_tunnel(&account_id, tunnel_id).await?;
+        // Tunnel Token 走独立接口，列表/详情接口不会返回 Token。
+        let token = client.get_tunnel_token(&account_id, tunnel_id).await?;
+        if token.trim().is_empty() {
+            return Err(AppError::bad_request(
+                "Cloudflare 没有返回该隧道的 Token。请确认账号 API Token 具备 Cloudflare Tunnel:Write；或到 Zero Trust → Networks → Tunnels 手动复制 Tunnel Token",
+            ));
+        }
+        self.config.set_tunnel_token(token.trim()).await?;
+        self.config.set_cf_account_id(&account_id).await?;
+        let detail = format!(
+            "已切换到 Cloudflare 隧道 {}（{}），Tunnel Token 已加密保存",
+            tunnel.name, tunnel.id
+        );
+        self.logs.info("tunnel", detail.clone());
+        self.push_op("切换隧道", detail, "success").await;
+        Ok(self.status().await)
     }
 
     /// 下载/更新 cloudflared，返回路径与版本。
@@ -208,7 +555,7 @@ impl TunnelManager {
         self.logs.info(
             "tunnel",
             format!(
-                "隧道进程已启动（{}），边节点：{}",
+                "隧道进程已启动（{}），边缘节点：{}",
                 process.id,
                 if edges.is_empty() {
                     "自动选择".to_string()
@@ -313,7 +660,10 @@ impl TunnelManager {
             runtime.process.clone().filter(|process| process.is_alive())
         };
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let detail = format!("目标边节点：{}", edges.join(", "));
+        let detail = format!(
+            "测速优选节点（仅供 DNS 参考）：{}；隧道边缘由 cloudflared 自动选择",
+            edges.join(", ")
+        );
         match switch::hot_switch(
             &binary,
             &cfg.tunnel,
@@ -375,6 +725,9 @@ impl TunnelManager {
         };
         let binary_path = self.binary_path.read().await.clone();
         let binary_version = self.binary_version.read().await.clone();
+        let binary_source = binary_path
+            .as_ref()
+            .map(|path| binary::source_for_path(&self.config, path).to_string());
         TunnelStatus {
             enabled: cfg.tunnel.enabled,
             running,
@@ -395,6 +748,7 @@ impl TunnelManager {
                 .unwrap_or_default(),
             connections: process_status.as_ref().map(|s| s.connections).unwrap_or(0),
             protocol: cfg.tunnel.protocol.clone(),
+            loglevel: cfg.tunnel.loglevel.clone(),
             configured_connections: cfg.tunnel.connections,
             configured_edges: cfg.tunnel.edge_count,
             requests_total,
@@ -402,6 +756,7 @@ impl TunnelManager {
             last_error: self.last_error.read().await.clone(),
             binary_path: binary_path.map(|p| p.display().to_string()),
             binary_version,
+            binary_source,
             auto_optimize: cfg.tunnel.auto_optimize,
         }
     }
@@ -533,5 +888,49 @@ impl TunnelManager {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_cloudflare_ingress_rules() {
+        let value = json!({
+            "config": {
+                "ingress": [
+                    {
+                        "hostname": "app.example.com",
+                        "path": "/api/*",
+                        "service": "http://192.168.1.10:8080",
+                        "originRequest": {"noTLSVerify": true}
+                    },
+                    {"service": "http_status:404"}
+                ]
+            }
+        });
+        let rules = parse_ingress_rules(&value);
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].hostname.as_deref(), Some("app.example.com"));
+        assert_eq!(rules[0].path.as_deref(), Some("/api/*"));
+        assert_eq!(rules[0].service, "http://192.168.1.10:8080");
+        assert!(rules[0].origin_request.is_some());
+        assert!(rules[1].hostname.is_none());
+        assert_eq!(rules[1].service, "http_status:404");
+    }
+
+    #[test]
+    fn accepts_direct_ingress_shape_and_skips_invalid_rules() {
+        let value = json!({
+            "ingress": [
+                {"hostname": "ssh.example.com", "service": "ssh://127.0.0.1:22"},
+                {"hostname": "empty.example.com"}
+            ]
+        });
+        let rules = parse_ingress_rules(&value);
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].service, "ssh://127.0.0.1:22");
     }
 }

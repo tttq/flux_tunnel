@@ -59,6 +59,9 @@ start_process() {
     export CFT_STATIC_DIR="${APP_HOME}/static"
     export CFT_LISTEN="${CFT_LISTEN:-0.0.0.0}"
     export CFT_PORT="${TRIM_SERVICE_PORT:-8710}"
+    if [ -x "${APP_HOME}/cloudflared" ]; then
+        export CFT_CLOUDFLARED_PATH="${APP_HOME}/cloudflared"
+    fi
 
     log_msg "Starting ${TRIM_APPNAME:-flux_tunnel} ${TRIM_APPVER:-} on ${CFT_LISTEN}:${CFT_PORT}"
     nohup "${APP_BIN}" >> "${LOG_FILE}" 2>&1 &

@@ -128,6 +128,25 @@ impl ConfigManager {
         Ok(())
     }
 
+    pub async fn set_cf_account_id(&self, account_id: &str) -> AppResult<()> {
+        let account_id = account_id.trim();
+        if account_id.is_empty() {
+            return Err(AppError::bad_request("Cloudflare Account ID 不能为空"));
+        }
+        if account_id.len() > 64
+            || !account_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(AppError::bad_request(
+                "Cloudflare Account ID 格式不正确，应为控制台账号 ID（32 位十六进制）",
+            ));
+        }
+        let value = account_id.to_string();
+        self.mutate(|cfg| cfg.cloudflare.account_id = value).await?;
+        Ok(())
+    }
+
     #[allow(dead_code)]
     pub async fn clear_cf_token(&self) -> AppResult<()> {
         self.mutate(|cfg| cfg.cloudflare.api_token_enc.clear())
@@ -160,7 +179,7 @@ impl ConfigManager {
         let token = self.cipher.decrypt(&cfg.tunnel.token_enc)?;
         if token.trim().is_empty() {
             return Err(AppError::bad_request(
-                "尚未配置隧道 Token，请先在隧道管理页完成配置",
+                "尚未配置隧道 Token，请先在内网穿透页完成配置",
             ));
         }
         Ok(token)
@@ -210,6 +229,7 @@ impl ConfigManager {
             "cloudflare": {
                 "token_set": !cfg.cloudflare.api_token_enc.is_empty(),
                 "token_preview": cf_plain.as_deref().map(mask_secret).unwrap_or_default(),
+                "account_id": cfg.cloudflare.account_id,
                 "zones": cfg.cloudflare.zones,
             },
             "tunnel": {

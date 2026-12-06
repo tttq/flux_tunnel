@@ -183,6 +183,12 @@
     optimize: () => request('/tunnel/optimize', { method: 'POST', body: {} }),
     saveToken: (token, restart) =>
       request('/tunnel/token', { method: 'POST', body: { token, restart: !!restart } }),
+    saveApiToken: (token, accountId) =>
+      request('/tunnel/api-token', { method: 'POST', body: { token: token || '', account_id: accountId || '' } }),
+    cloudflare: () => request('/tunnel/cloudflare'),
+    cloudflareTunnels: () => request('/tunnel/cloudflare/tunnels'),
+    cloudflareTunnel: (id) => request('/tunnel/cloudflare/tunnels/' + encodeURIComponent(id)),
+    useTunnel: (id) => request('/tunnel/cloudflare/use', { method: 'POST', body: { tunnel_id: id } }),
     logs: (limit) => request('/tunnel/logs' + query({ limit: limit || 200 })),
     ops: (limit) => request('/tunnel/ops' + query({ limit: limit || 50 })),
     install: (force) => request('/tunnel/install', { method: 'POST', body: { force: !!force } }),

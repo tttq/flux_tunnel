@@ -6,7 +6,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-pub const CONFIG_VERSION: &str = "1.0.0";
+pub const CONFIG_VERSION: &str = "1.0.2";
 
 /// 应用全量配置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,6 +207,8 @@ pub struct CloudflareConfig {
     /// AES 加密后的 API Token，格式 `enc:v1:...`。
     #[serde(rename = "api_token_enc")]
     pub api_token_enc: String,
+    /// Cloudflare Account ID，用于列出账号下的 Tunnel。
+    pub account_id: String,
     pub zones: Vec<ZoneConfig>,
 }
 
@@ -214,6 +216,7 @@ impl Default for CloudflareConfig {
     fn default() -> Self {
         Self {
             api_token_enc: String::new(),
+            account_id: String::new(),
             zones: Vec::new(),
         }
     }

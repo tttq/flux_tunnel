@@ -2,11 +2,12 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Extension, Json, Query, State};
+use axum::extract::{Extension, Json, Path, Query, State};
 use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::cloudflare_dns::DnsService;
 use crate::common::error::{AppError, AppResult};
 use crate::web::middleware::auth::CurrentUser;
 use crate::web::response::ok;
@@ -68,9 +69,8 @@ pub async fn optimize(
     state.logs.info(
         "tunnel",
         format!(
-            "{} 触发节点优化：{}",
-            user.username,
-            status.edges.join(", ")
+            "{} 触发隧道节点优化（cloudflared 自动选择边缘，测速节点用于 DNS 优选）",
+            user.username
         ),
     );
     Ok(ok(status))
@@ -91,10 +91,17 @@ pub async fn save_token(
     if payload.token.trim().is_empty() {
         return Err(AppError::bad_request("请输入隧道 Token"));
     }
+    // 在保存前区分 Tunnel Token 与 API Token，避免把 API Token 误填到连接器
+    // Token 后 cloudflared 无法启动。
+    let claims = crate::tunnel::token::parse_tunnel_token(&payload.token)?;
     state.config.set_tunnel_token(&payload.token).await?;
+    state.config.set_cf_account_id(&claims.a).await?;
     state.logs.info(
         "tunnel",
-        format!("{} 更新了隧道 Token（已加密保存）", user.username),
+        format!(
+            "{} 更新了隧道 Token（account={}，tunnel={}，已加密保存）",
+            user.username, claims.a, claims.t
+        ),
     );
     let mut restarted = false;
     if payload.restart {
@@ -107,6 +114,112 @@ pub async fn save_token(
     Ok(ok(json!({
         "message": if restarted { "Token 已保存并重启隧道" } else { "Token 已加密保存" },
         "restarted": restarted,
+        "tunnel": state.tunnel.cloudflare_info().await,
+    })))
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ApiTokenRequest {
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub account_id: String,
+}
+
+/// 保存 Cloudflare 账号 API Token / Account ID。它与 Tunnel Token 是两种凭证：
+/// 前者用于读取隧道名称/状态/配置，后者用于 cloudflared 建立连接。
+pub async fn save_api_token(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<CurrentUser>,
+    Json(payload): Json<ApiTokenRequest>,
+) -> AppResult<impl IntoResponse> {
+    let token = payload.token.trim().to_string();
+    let account_id = payload.account_id.trim().to_string();
+    if token.is_empty() && account_id.is_empty() {
+        return Err(AppError::bad_request(
+            "请输入 Cloudflare 账号 API Token 或 Account ID",
+        ));
+    }
+    let mut token_status = None;
+    if !token.is_empty() {
+        let status = DnsService::test_token(&token).await?;
+        state.config.set_cf_token(&token).await?;
+        state.logs.info(
+            "tunnel",
+            format!(
+                "{} 更新了 Cloudflare 账号 API Token（状态：{}，已加密保存）",
+                user.username, status
+            ),
+        );
+        token_status = Some(status);
+    }
+    if !account_id.is_empty() {
+        state.config.set_cf_account_id(&account_id).await?;
+        state.logs.info(
+            "tunnel",
+            format!(
+                "{} 更新了 Cloudflare Account ID：{}",
+                user.username, account_id
+            ),
+        );
+    }
+    Ok(ok(json!({
+        "message": if token_status.is_some() { "账号 API Token 已验证并加密保存" } else { "Account ID 已保存" },
+        "token_status": token_status,
+        "account_id": state.config.snapshot().await.cloudflare.account_id,
+        "tunnel": state.tunnel.cloudflare_info().await,
+    })))
+}
+
+/// 查询 Cloudflare 账号侧隧道信息（当前 Token 所属隧道）。
+pub async fn cloudflare_info(State(state): State<Arc<AppState>>) -> AppResult<impl IntoResponse> {
+    Ok(ok(state.tunnel.cloudflare_info().await))
+}
+
+/// 列出 Cloudflare 账号下的 Tunnel，供「内网穿透」选择。
+pub async fn cloudflare_tunnels(
+    State(state): State<Arc<AppState>>,
+) -> AppResult<impl IntoResponse> {
+    Ok(ok(state.tunnel.list_cloudflare_tunnels().await?))
+}
+
+/// 读取指定隧道的详情与 ingress（应用路由）。
+pub async fn cloudflare_tunnel_detail(
+    State(state): State<Arc<AppState>>,
+    Path(tunnel_id): Path<String>,
+) -> AppResult<impl IntoResponse> {
+    Ok(ok(state
+        .tunnel
+        .cloudflare_tunnel_detail(&tunnel_id)
+        .await?))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UseTunnelRequest {
+    pub tunnel_id: String,
+}
+
+/// 使用 Cloudflare 返回的 Tunnel Token 切换当前隧道（不自动重启）。
+pub async fn use_cloudflare_tunnel(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<CurrentUser>,
+    Json(payload): Json<UseTunnelRequest>,
+) -> AppResult<impl IntoResponse> {
+    let status = state
+        .tunnel
+        .use_cloudflare_tunnel(&payload.tunnel_id)
+        .await?;
+    state.logs.info(
+        "tunnel",
+        format!(
+            "{} 选择了 Cloudflare 隧道 {}，Token 已加密保存",
+            user.username, payload.tunnel_id
+        ),
+    );
+    Ok(ok(json!({
+        "message": "隧道 Token 已保存，请按需重启隧道生效",
+        "status": status,
+        "tunnel": state.tunnel.cloudflare_info().await,
     })))
 }
 
@@ -148,6 +261,5 @@ pub async fn install(
 }
 
 pub async fn binary_info(State(state): State<Arc<AppState>>) -> AppResult<impl IntoResponse> {
-    let (path, version) = state.tunnel.binary_info().await?;
-    Ok(ok(json!({"path": path, "version": version})))
+    Ok(ok(state.tunnel.binary_info().await?))
 }

@@ -10,7 +10,7 @@
     dashboard: '仪表盘',
     speedtest: '域名测速',
     dns: 'DNS 更新',
-    tunnel: '隧道管理',
+    tunnel: '内网穿透',
     logs: '日志中心',
     settings: '系统设置'
   };
@@ -155,6 +155,8 @@
     if (userNode) userNode.textContent = session.username || 'admin';
     const versionNode = document.getElementById('brand-version');
     if (versionNode && session.version) versionNode.textContent = 'v' + session.version;
+    const sidebarVersion = document.getElementById('sidebar-version');
+    if (sidebarVersion && session.version) sidebarVersion.textContent = 'v' + session.version;
     try {
       if (!localStorage.getItem('cft-theme') && session.theme) CFT.setTheme(session.theme);
     } catch (error) { /* ignore */ }

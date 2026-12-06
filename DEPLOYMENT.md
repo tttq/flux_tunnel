@@ -1,11 +1,11 @@
 # CF 隧道加速工具 · 部署说明
 
-面向 `flux_tunnel` v1.0.0。程序为单二进制 + `static/` 静态资源目录；运行后首次启动会自动创建数据目录、生成配置文件与随机管理员密码。GitHub Release 同时提供 Linux / macOS / Windows 压缩包和飞牛 fnOS FPK 安装包。项目技术名与发行包名为 `flux_tunnel`，界面显示名仍为「CF 隧道加速工具」。
+面向 `flux_tunnel` v1.0.2。程序为单二进制 + `static/` 静态资源目录；运行后首次启动会自动创建数据目录、生成配置文件与随机管理员密码。GitHub Release 同时提供 Linux / macOS / Windows 压缩包和飞牛 fnOS FPK 安装包，压缩包与 FPK 均内置对应平台的 cloudflared。项目技术名与发行包名为 `flux_tunnel`，界面显示名仍为「CF 隧道加速工具」。
 
 ## 1. 环境要求
 
 - Linux amd64 / arm64（Docker 或裸机），也支持 Windows 本地运行。
-- 出站网络可访问 Cloudflare API、Cloudflare DoH、测速地址与 GitHub Releases（下载 cloudflared）。
+- 出站网络可访问 Cloudflare API、Cloudflare DoH 与测速地址；仅在主动检查/更新 cloudflared 时需要访问 GitHub Releases。安装包已内置 cloudflared，首次启动不需要联网下载。
 - 端口默认 `8710`；cloudflared 的 metrics 默认只监听 `127.0.0.1:47222`。
 - 浏览器：Chrome / Edge / Firefox 等现代浏览器。
 
@@ -43,7 +43,7 @@ docker compose up -d --build
 ## 3. Docker 直接运行
 
 ```bash
-docker build -t flux_tunnel:1.0.0 .
+docker build -t flux_tunnel:1.0.2 .
 docker run -d \
   --name flux_tunnel \
   --restart unless-stopped \
@@ -51,7 +51,7 @@ docker run -d \
   -v "$PWD/data:/app/data" \
   -e CFT_ADMIN_PASSWORD='请替换为强密码' \
   -e CFT_WHITELIST='192.168.1.0/24' \
-  flux_tunnel:1.0.0
+  flux_tunnel:1.0.2
 ```
 
 ## 4. 二进制部署
@@ -104,6 +104,8 @@ CFT_WHITELIST=192.168.1.0/24
 | `CFT_ADMIN_PASSWORD` | 首次启动管理员密码 | 随机生成并打印 |
 | `CFT_FRAME_ANCESTORS` | iframe 允许的祖先 CSP source list；留空时按请求 Host 自动允许同主机任意端口 | `'self' + 当前 Host` |
 | `CFT_CLOUDFLARED_MIRROR` | cloudflared 下载镜像前缀 | 官方 GitHub Releases |
+| `CFT_CLOUDFLARED_PATH` | 强制指定 cloudflared 二进制路径 | 未设置（按内置/托管/系统顺序） |
+| `CFT_CLOUDFLARED_VERSION_URL` | cloudflared 版本检查地址 | GitHub Releases API |
 | `CFT_SECRET_KEY` | Base64 编码的 32 字节 AES 密钥 | 首次启动生成 `data/secret.key` |
 
 > `CFT_SECRET_KEY` 用于解密配置中的 Token。迁移数据目录时必须同时迁移或保留原 `secret.key`，否则已保存凭证将无法解密。
@@ -111,11 +113,11 @@ CFT_WHITELIST=192.168.1.0/24
 ## 6. 首次使用流程
 
 1. 打开控制台并登录，立即在「系统设置 → 账号安全」修改密码。
-2. 在「DNS 更新」粘贴 Cloudflare API Token（权限：`Zone:Read` + `DNS:Edit`），保存并同步 Zone。
+2. 在「DNS 更新」粘贴 Cloudflare API Token（权限：`Zone:Read` + `DNS:Edit`；如需读取隧道名称和配置，再勾选 `Cloudflare Tunnel:Read`），保存并同步 Zone。
 3. 在「域名测速」添加域名，执行一次测速；单域名可单独设置 A 记录数量，或选择其它域名的测速结果作为更新源。
 4. 在「DNS 更新」更新解析；如需强制代理/二次校验会给出提示。
-5. 在「隧道管理」粘贴 Cloudflare Tunnel Token，启动隧道；可在「系统设置 → 隧道参数」开启自动拉起、节点优化与自动更新。
-6. 在「系统设置 → 调度策略」确认测速、DNS 与隧道 Cron；默认每 6 小时测速、10 分钟后更新 DNS、再过 10 分钟优化隧道。定时测速只产出结果，DNS / 隧道任务复用最新结果，因此三者频率可独立调整。Cron 按服务所在系统时区解释，容器内时区由 `TZ`（默认 `Asia/Shanghai`）控制。
+5. 在「内网穿透 → Cloudflare 凭证」同时粘贴 Tunnel Token（连接凭证）、Account ID（账号标识）与账号 API Token（管理凭证，至少 `Cloudflare Tunnel:Read`），保存后启动隧道。账号 API Token 与 DNS 更新共用同一份凭证。保存完成后在页面顶部点击「同步隧道」，即可看到账号下的隧道名称、状态、连接数；选择任一隧道可查看 Public Hostname / ingress 应用路由。「使用此隧道」会自动读取并保存 Tunnel Token，读取 Token 需要额外具备 `Cloudflare Tunnel:Write`；只有只读权限时请到 Cloudflare 手动复制 Token 后粘贴。
+6. 在「系统设置 → 调度策略」确认测速、DNS 与隧道 Cron；默认每 6 小时测速、10 分钟后更新 DNS、再过 10 分钟处理隧道任务。定时任务只记录优选结果，不会为切换隧道边缘重启连接；Cron 按服务所在系统时区解释，容器内时区由 `TZ`（默认 `Asia/Shanghai`）控制。
 
 ## 7. 反向代理与 HTTPS
 
@@ -140,13 +142,19 @@ location / {
 - `data/logs/`：滚动日志。
 - `data/history/speedtest/`：测速历史。
 - `data/dns_history.json`、`data/tunnel_ops.json`：变更与操作审计。
-- `data/bin/cloudflared*`：自动下载的 cloudflared。
+- `data/bin/cloudflared*`：用户主动更新后的托管 cloudflared；安装包内置版本位于主程序同目录。
 
 控制台「系统设置 → 配置管理」支持脱敏备份、完整备份、恢复与恢复默认。完整备份包含密文与密码哈希，请妥善保管。
 
 ## 9. 常见问题
 
-**cloudflared 下载失败**：设置 `CFT_CLOUDFLARED_MIRROR` 指向可访问的镜像目录，或手动把对应平台的二进制放到 `data/bin/cloudflared`（Linux/macOS）或 `data/bin/cloudflared.exe`（Windows）。
+**cloudflared 下载失败**：安装包应已内置 cloudflared，先确认它与主程序在同一目录且具有执行权限；如内置文件缺失，可设置 `CFT_CLOUDFLARED_MIRROR` 指向可访问的镜像目录，或手动把对应平台的二进制放到 `data/bin/cloudflared`（Linux/macOS）或 `data/bin/cloudflared.exe`（Windows）。
+
+**隧道一直连不上 / 读取不到隧道名称或路由**：请在「内网穿透 → Cloudflare 凭证」同时配置 Tunnel Token 与账号 API Token，并填写 Account ID（或让程序从 Tunnel Token 解析）。Tunnel Token 只负责连接；读取隧道列表、名称和 ingress 配置还需要账号 API Token，权限至少包含 `Cloudflare Tunnel:Read`。若列表返回鉴权错误，检查 Account ID 是否与 Token 所属账号一致，以及 Token 是否包含 Account → Cloudflare Tunnel → Read。若修改了传输协议，保存后需要重启隧道生效。
+
+**为什么不能指定隧道边缘 IP**：当前 cloudflared 已移除 `--edge` 与 `--connections` 参数。测速结果按平均延迟升序排序，延迟最低的节点用于 DNS A 记录；隧道边缘由 cloudflared 自动选择，定时任务不会为此重启隧道。
+
+**应用路由为什么只能看不能改**：内网穿透页读取的是 Cloudflare 远程 ingress，用于确认 `hostname → service` 是否符合预期；新增、修改和删除仍在 Cloudflare Zero Trust → Networks → Tunnels → Public Hostname 完成，避免在本地误改线上入口。若「使用此隧道」提示没有返回 Token，请在该隧道的安装命令中复制 Tunnel Token 后手动粘贴。
 
 **Docker 下 data 目录无写权限**：确认宿主机目录所有者是 UID/GID `10001`，或改用命名卷。
 
@@ -210,17 +218,20 @@ FPK 默认生成未签名包，适合手动安装和本地调试；提交飞牛�
 本地打包命令：
 
 ```bash
-# 多平台压缩包
+# 多平台压缩包（--cloudflared 为对应平台的官方二进制）
 python3 scripts/package_release.py \
   --binary target/release/flux_tunnel \
-  --platform linux --arch amd64 --version 1.0.0 --output-dir dist
+  --cloudflared vendor/cloudflared-linux-amd64 \
+  --platform linux --arch amd64 --version 1.0.2 --output-dir dist
 
 # fnOS FPK（需要 fnpack 1.3.4+）
 python3 scripts/build_fnos_fpk.py \
   --binary target/release/flux_tunnel \
-  --arch x86 --version 1.0.0 \
+  --cloudflared vendor/cloudflared-linux-amd64 \
+  --arch x86 --version 1.0.2 \
   --fnpack /usr/local/bin/fnpack --output-dir dist
 ```
 
 Linux 产物在 Ubuntu 22.04 环境构建，以保留较旧的 glibc 兼容性；该 runner 镜像将在 2027 年 4 月退役。届时需要改用 Ubuntu 22.04 容器构建，或把最低支持范围提升到 Debian 12 之外的新基线。
+
 

@@ -142,7 +142,7 @@
                 '<div class="topcoat-card__body settings-form">' +
                   '<div class="form-grid">' +
                     field('主题', select('theme', ui.theme || 'dark', [{ value: 'dark', label: '深色（默认）' }, { value: 'light', label: '浅色' }]), '切换后立即生效，并保存为默认主题') +
-                    field('当前版本', '<input class="topcoat-text-input" value="v' + CFT.escape(config.version || '1.0.0') + '" readonly>') +
+                    field('当前版本', '<input class="topcoat-text-input" value="v' + CFT.escape(config.version || '1.0.2') + '" readonly>') +
                   '</div>' +
                   '<div class="safety-note">' + CFT.icon('info') + '<span>控制台为 Topcoat 风格轻量页面，全部静态资源本地托管，不依赖外部 CDN 与字体，可在内网离线使用。</span></div>' +
                 '</div>' +
@@ -243,26 +243,24 @@
               '<form id="form-tunnel">' +
                 '<div class="topcoat-card__body settings-form">' +
                   '<div class="form-grid form-grid--3">' +
-                    field('传输协议', select('protocol', tunnel.protocol || 'http2', ['auto', 'http2', 'quic', 'http3'])) +
-                    field('连接数', numberInput('connections', tunnel.connections || 8, { min: 1, max: 16 })) +
-                    field('注入边缘节点数', numberInput('edge_count', tunnel.edge_count || 2, { min: 1, max: 4 }), '使用测速最优的 N 个边缘') +
-                    field('边缘端口', numberInput('edge_port', tunnel.edge_port || 7844, { min: 1, max: 65535 })) +
+                    field('传输协议', select('protocol', tunnel.protocol === 'http3' ? 'quic' : (tunnel.protocol || 'http2'), ['auto', 'http2', 'quic']), '修改后需重启隧道；UDP 不通时请选 http2/auto') +
+                    '<div class="topcoat-field form-span-2"><div class="safety-note">' + CFT.icon('info') + '<span>当前 cloudflared 已不再支持自定义 <span class="topcoat-code">--edge</span> / <span class="topcoat-code">--connections</span>；边缘节点与连接数由 cloudflared 自动管理。测速结果按<strong>平均延迟升序</strong>排序，延迟最低的节点优先写入 DNS 解析。</span></div></div>' +
                     field('Metrics 端口', numberInput('metrics_port', tunnel.metrics_port || 47222, { min: 0, max: 65535 }), '0 表示关闭；用于统计请求数') +
                     field('日志级别', select('loglevel', tunnel.loglevel || 'info', ['debug', 'info', 'warn', 'error'])) +
                     field('切换超时（秒）', numberInput('switch_timeout_secs', tunnel.switch_timeout_secs || 20, { min: 5, max: 120 })) +
                     field('健康检查超时（毫秒）', numberInput('health_timeout_ms', tunnel.health_timeout_ms || 3000, { min: 500, max: 30000, step: 100 })) +
                     field('二进制版本', input('binary_version', tunnel.binary_version || 'latest', { mono: true, placeholder: 'latest' }), 'latest 或具体版本号') +
-                    field('隧道优化 Cron', input('tunnel_cron', tunnel.cron || '0 50 */6 * * *', { mono: true }), '使用最新测速结果；标准 6 段（秒 分 时 日 月 周）') +
+                    field('隧道巡检 Cron', input('tunnel_cron', tunnel.cron || '0 50 */6 * * *', { mono: true }), '标准 6 段（秒 分 时 日 月 周）；用于记录测速优选结果，不会为切换边缘重启隧道') +
                     field('自定义参数（每行一个）', textarea('custom_args', listText(tunnel.custom_args), 3, '例如：\n--retries=5'), '追加到 cloudflared 命令行；包含 token 的参数会被忽略', true) +
                     '<div class="topcoat-field"><span class="topcoat-label">自动化</span><div class="checkline" style="flex-direction:column;align-items:flex-start;gap:8px;">' +
                       '<label class="topcoat-checkbox"><input type="checkbox" name="auto_start"' + (tunnel.auto_start ? ' checked' : '') + '><span class="topcoat-checkbox__box"></span><span>启动时自动拉起隧道</span></label>' +
-                      '<label class="topcoat-checkbox"><input type="checkbox" name="auto_optimize"' + (tunnel.auto_optimize !== false ? ' checked' : '') + '><span class="topcoat-checkbox__box"></span><span>测速后自动优化节点</span></label>' +
+                      '<label class="topcoat-checkbox"><input type="checkbox" name="auto_optimize"' + (tunnel.auto_optimize ? ' checked' : '') + '><span class="topcoat-checkbox__box"></span><span>测速后记录优选结果（不重启隧道）</span></label>' +
                       '<label class="topcoat-checkbox"><input type="checkbox" name="auto_update"' + (tunnel.auto_update !== false ? ' checked' : '') + '><span class="topcoat-checkbox__box"></span><span>自动更新 cloudflared</span></label>' +
                     '</div></div>' +
                     field('模块开关', '<label class="topcoat-switch"><input type="checkbox" name="tunnel_enabled"' + (tunnel.enabled !== false ? ' checked' : '') + '><span class="topcoat-switch__track"><span class="topcoat-switch__thumb"></span></span></label>', '关闭后停止守护与自动启动') +
                   '</div>' +
                 '</div>' +
-                '<div class="topcoat-card__footer form-actions"><span class="muted fs-11">修改隧道参数后需重启隧道生效；Token 在「隧道管理」页配置</span>' +
+                '<div class="topcoat-card__footer form-actions"><span class="muted fs-11">修改隧道参数后需重启隧道生效；Tunnel Token 与账号 API Token 在「内网穿透」页配置</span>' +
                   '<button class="topcoat-button topcoat-button--cta" type="submit">保存隧道参数</button></div>' +
               '</form>' +
             '</div>' +
@@ -322,7 +320,7 @@
             '</div>' +
           '</div>';
 
-        root.querySelector('#settings-version').textContent = 'v' + (config.version || '1.0.0');
+        root.querySelector('#settings-version').textContent = 'v' + (config.version || '1.0.2');
         bindThemePreview();
       }
 
@@ -366,7 +364,7 @@
           if (result.config) state.config = result.config;
           CFT.toast('配置已保存', 'success');
           if (result.restart_required) {
-            CFT.toast('隧道参数已变更，请到「隧道管理」重启隧道使其生效', 'warn', 6500);
+            CFT.toast('隧道参数已变更，请到「内网穿透」重启隧道使其生效', 'warn', 6500);
           }
           if (patch.server) {
             const oldServer = previous.server || {};
@@ -468,9 +466,6 @@
         if (form.id === 'form-tunnel') {
           const tunnel = clone(state.config.tunnel);
           tunnel.protocol = value(form, 'protocol');
-          tunnel.connections = numberOf(form, 'connections', 8);
-          tunnel.edge_count = numberOf(form, 'edge_count', 2);
-          tunnel.edge_port = numberOf(form, 'edge_port', 7844);
           tunnel.metrics_port = numberOf(form, 'metrics_port', 47222);
           tunnel.loglevel = value(form, 'loglevel');
           tunnel.switch_timeout_secs = numberOf(form, 'switch_timeout_secs', 20);
@@ -660,3 +655,4 @@
     }
   };
 })();
+

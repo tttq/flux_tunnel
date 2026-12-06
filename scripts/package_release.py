@@ -15,6 +15,7 @@ from pathlib import Path
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", required=True, help="Path to the built executable")
+    parser.add_argument("--cloudflared", help="Path to the bundled cloudflared binary")
     parser.add_argument("--platform", required=True, choices=["linux", "macos", "windows"])
     parser.add_argument("--arch", required=True, choices=["amd64", "arm64"])
     parser.add_argument("--version", required=True)
@@ -45,6 +46,13 @@ def build_stage(repo_root: Path, stage: Path, args: argparse.Namespace) -> None:
     if args.platform != "windows":
         set_executable(stage / binary_name)
 
+    cloudflared_name = "cloudflared.exe" if args.platform == "windows" else "cloudflared"
+    if args.cloudflared:
+        cloudflared = Path(args.cloudflared).expanduser().resolve()
+        copy_file(cloudflared, stage / cloudflared_name)
+        if args.platform != "windows":
+            set_executable(stage / cloudflared_name)
+
     copy_file(repo_root / "DEPLOYMENT.md", stage / "DEPLOYMENT.md")
     copy_file(repo_root / "CHANGELOG.md", stage / "CHANGELOG.md")
     copy_file(repo_root / "LICENSE", stage / "LICENSE")
@@ -62,6 +70,8 @@ def build_stage(repo_root: Path, stage: Path, args: argparse.Namespace) -> None:
         f"版本：{args.version}\n"
         f"平台：{args.platform}-{args.arch}\n\n"
         "解压后直接运行 flux_tunnel（Windows 为 flux_tunnel.exe）。\n"
+        "安装包已内置 cloudflared，首次启动无需联网下载；\n"
+        "程序会在设置页/隧道页提示 cloudflared 版本更新。\n"
         "首次运行会在当前目录创建 data/，并在日志中打印初始管理员密码；\n"
         "也可以设置 CFT_ADMIN_PASSWORD 指定首次启动密码。\n"
         "详细部署、反向代理与环境变量说明见 DEPLOYMENT.md。\n",
@@ -73,7 +83,7 @@ def make_tar_gz(stage: Path, root_name: str, archive: Path) -> None:
     def normalize_mode(member: tarfile.TarInfo) -> tarfile.TarInfo:
         # tar.add preserves POSIX modes, but a binary staged on Windows may not
         # have the executable bit yet.
-        if member.name == f"{root_name}/flux_tunnel":
+        if member.name in (f"{root_name}/flux_tunnel", f"{root_name}/cloudflared"):
             member.mode = 0o755
         return member
 
@@ -89,7 +99,7 @@ def make_zip(stage: Path, root_name: str, archive: Path) -> None:
                 continue
             info = zipfile.ZipInfo.from_file(path, arcname)
             info.compress_type = zipfile.ZIP_DEFLATED
-            if path.name == "flux_tunnel.exe":
+            if path.name in ("flux_tunnel.exe", "cloudflared.exe"):
                 info.external_attr = (0o755 & 0xFFFF) << 16
             with path.open("rb") as src, zf.open(info, "w") as dst:
                 shutil.copyfileobj(src, dst)
