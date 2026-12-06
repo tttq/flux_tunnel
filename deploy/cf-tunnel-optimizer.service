@@ -1,0 +1,30 @@
+[Unit]
+Description=CF Tunnel Optimizer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cft
+Group=cft
+WorkingDirectory=/opt/cf-tunnel-optimizer
+Environment=CFT_DATA_DIR=/opt/cf-tunnel-optimizer/data
+Environment=CFT_STATIC_DIR=/opt/cf-tunnel-optimizer/static
+Environment=CFT_LISTEN=0.0.0.0
+Environment=CFT_PORT=8710
+# 可选：把 CFT_ADMIN_PASSWORD、CFT_WHITELIST 等敏感配置放入 600 权限的环境文件
+EnvironmentFile=-/etc/cf-tunnel-optimizer.env
+ExecStart=/opt/cf-tunnel-optimizer/cf-tunnel-optimizer
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+KillSignal=SIGTERM
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/cf-tunnel-optimizer/data
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

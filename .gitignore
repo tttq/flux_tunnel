@@ -1,9 +1,7 @@
 # Rust
 /target/
 **/*.rs.bk
-scripts
-static
-deploy
+
 # 运行时数据（配置、密钥、日志、测速历史、cloudflared 二进制）
 /data/*
 !/data/.gitkeep
@@ -26,4 +24,12 @@ __pycache__/
 .vscode/
 .DS_Store
 Thumbs.db
-*.md
+
+# 发布与文档资产必须纳入仓库（GitHub Actions 需要 static/、deploy/、scripts/）
+!static/
+!static/**
+!deploy/
+!deploy/**
+!scripts/
+!scripts/**
+!*.md

@@ -1,0 +1,12 @@
+* text=auto
+
+# fnOS 生命周期脚本和 CI 脚本必须在 Linux 上保持 LF 换行
+*.sh text eol=lf
+packaging/fnos/cmd/* text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+
+*.png binary
+*.PNG binary
+*.fpk binary

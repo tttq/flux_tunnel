@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>登录 · CF 隧道加速工具</title>
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/topcoat.min.css">
+  <link rel="stylesheet" href="/css/custom.css">
+</head>
+<body class="login-page">
+  <div class="login-card">
+    <div class="login-brand">
+      <div class="login-logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6.5 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 17.5 8.5a4.5 4.5 0 0 1 .5 9"/>
+          <path d="M12 11.5v6"/>
+          <path d="m9.5 15 2.5 2.5L14.5 15"/>
+        </svg>
+      </div>
+      <h1 class="login-title">CF 隧道加速工具</h1>
+      <div class="login-version">CLOUDFLARE TUNNEL OPTIMIZER · V1.0.0</div>
+    </div>
+
+    <form class="login-form" id="login-form" autocomplete="on" novalidate>
+      <div class="topcoat-field">
+        <label class="topcoat-label" for="username">用户名</label>
+        <input class="topcoat-text-input" id="username" name="username" type="text"
+               placeholder="请输入用户名" value="admin" autocomplete="username" autofocus>
+      </div>
+      <div class="topcoat-field">
+        <label class="topcoat-label" for="password">密码</label>
+        <input class="topcoat-text-input" id="password" name="password" type="password"
+               placeholder="请输入密码" autocomplete="current-password">
+      </div>
+      <div class="login-row">
+        <label class="topcoat-checkbox">
+          <input type="checkbox" id="remember">
+          <span class="topcoat-checkbox__box"></span>
+          <span>记住登录状态</span>
+        </label>
+        <button class="icon-btn" id="login-theme-toggle" type="button" title="切换主题" aria-label="切换主题">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="login-error" id="login-error" role="alert"></div>
+
+      <button class="topcoat-button topcoat-button--cta topcoat-button--block login-submit" id="login-btn" type="submit">
+        登录
+      </button>
+    </form>
+
+    <div class="login-tip">
+      默认管理员账号为 <span class="topcoat-code">admin</span>，初始密码在首次启动时于服务端控制台输出；登录后请立即到「系统设置」修改密码。
+    </div>
+
+    <div class="login-footer">
+      <span>MIT License · CF Tunnel Optimizer</span>
+      <span>v1.0.0</span>
+    </div>
+  </div>
+
+  <script src="/js/common.js"></script>
+  <script src="/js/api.js"></script>
+  <script src="/js/login.js"></script>
+</body>
+</html>

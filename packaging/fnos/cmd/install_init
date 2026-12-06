@@ -1,4 +1,6 @@
 #!/bin/bash
 set -u
-mkdir -p "${TRIM_PKGVAR}" "${TRIM_PKGETC}"
+PKG_VAR="${TRIM_PKGVAR:-${TRIM_APPDEST:-/tmp}/data}"
+PKG_ETC="${TRIM_PKGETC:-${TRIM_APPDEST:-/tmp}/etc}"
+mkdir -p "${PKG_VAR}" "${PKG_ETC}"
 exit 0

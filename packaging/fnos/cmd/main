@@ -1,11 +1,13 @@
 #!/bin/bash
 set -u
 
-APP_BIN="${TRIM_APPDEST}/cf-tunnel-optimizer"
-DATA_DIR="${TRIM_PKGVAR:-${TRIM_APPDEST}/data}"
+APP_HOME="${TRIM_APPDEST:-$(cd "$(dirname "$0")/.." && pwd)}"
+APP_BIN="${APP_HOME}/cf-tunnel-optimizer"
+DATA_DIR="${TRIM_PKGVAR:-${APP_HOME}/data}"
 PID_FILE="${DATA_DIR}/app.pid"
 LOG_FILE="${DATA_DIR}/app.log"
-ENV_FILE="${TRIM_PKGETC:-${TRIM_APPDEST}/etc}/admin.env"
+ENV_FILE="${TRIM_PKGETC:-${APP_HOME}/etc}/admin.env"
+APP_ENV_FILE="${TRIM_PKGETC:-${APP_HOME}/etc}/app.env"
 
 mkdir -p "${DATA_DIR}"
 
@@ -36,7 +38,7 @@ start_process() {
         return 1
     fi
 
-    cd "${TRIM_APPDEST}" || return 1
+    cd "${APP_HOME}" || return 1
 
     if [ -r "${ENV_FILE}" ]; then
         # shellcheck disable=SC1090
@@ -47,8 +49,14 @@ start_process() {
         fi
     fi
 
+    # 可选的 fnOS 部署覆盖项，例如 CFT_FRAME_ANCESTORS / CFT_WHITELIST。
+    if [ -r "${APP_ENV_FILE}" ]; then
+        # shellcheck disable=SC1090
+        . "${APP_ENV_FILE}"
+    fi
+
     export CFT_DATA_DIR="${DATA_DIR}"
-    export CFT_STATIC_DIR="${TRIM_APPDEST}/static"
+    export CFT_STATIC_DIR="${APP_HOME}/static"
     export CFT_LISTEN="${CFT_LISTEN:-0.0.0.0}"
     export CFT_PORT="${TRIM_SERVICE_PORT:-8710}"
 
@@ -59,6 +67,10 @@ start_process() {
     local count=0
     while [ "${count}" -lt 5 ]; do
         if is_running; then
+            # 配置已落盘后删除一次性密码文件，避免明文密码长期留在 etc 目录。
+            if [ -f "${DATA_DIR}/config.json" ]; then
+                rm -f "${ENV_FILE}"
+            fi
             return 0
         fi
         sleep 1
