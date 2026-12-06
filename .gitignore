@@ -1,0 +1,29 @@
+# Rust
+/target/
+**/*.rs.bk
+scripts
+static
+deploy
+# 运行时数据（配置、密钥、日志、测速历史、cloudflared 二进制）
+/data/*
+!/data/.gitkeep
+/data-test/
+
+# 本地测试产物
+*.log
+body.txt
+ui-shots/
+check.log
+build-check.log
+run-test.err.log
+/build/
+/dist/
+__pycache__/
+*.pyc
+
+# 编辑器与系统文件
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.md

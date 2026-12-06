@@ -1,0 +1,120 @@
+#!/bin/bash
+set -u
+
+APP_BIN="${TRIM_APPDEST}/cf-tunnel-optimizer"
+DATA_DIR="${TRIM_PKGVAR:-${TRIM_APPDEST}/data}"
+PID_FILE="${DATA_DIR}/app.pid"
+LOG_FILE="${DATA_DIR}/app.log"
+ENV_FILE="${TRIM_PKGETC:-${TRIM_APPDEST}/etc}/admin.env"
+
+mkdir -p "${DATA_DIR}"
+
+log_msg() {
+    printf '%s - %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "${LOG_FILE}"
+}
+
+read_pid() {
+    if [ -r "${PID_FILE}" ]; then
+        head -n 1 "${PID_FILE}" | tr -d '[:space:]'
+    fi
+}
+
+is_running() {
+    local pid
+    pid="$(read_pid)"
+    [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null
+}
+
+start_process() {
+    if is_running; then
+        return 0
+    fi
+
+    if [ ! -x "${APP_BIN}" ]; then
+        log_msg "应用二进制不存在或不可执行：${APP_BIN}"
+        [ -n "${TRIM_TEMP_LOGFILE:-}" ] && printf '应用二进制不存在或不可执行：%s\n' "${APP_BIN}" > "${TRIM_TEMP_LOGFILE}"
+        return 1
+    fi
+
+    cd "${TRIM_APPDEST}" || return 1
+
+    if [ -r "${ENV_FILE}" ]; then
+        # shellcheck disable=SC1090
+        . "${ENV_FILE}"
+        if [ -n "${CFT_ADMIN_PASSWORD_B64:-}" ]; then
+            CFT_ADMIN_PASSWORD="$(printf '%s' "${CFT_ADMIN_PASSWORD_B64}" | base64 -d 2>/dev/null || true)"
+            export CFT_ADMIN_PASSWORD
+        fi
+    fi
+
+    export CFT_DATA_DIR="${DATA_DIR}"
+    export CFT_STATIC_DIR="${TRIM_APPDEST}/static"
+    export CFT_LISTEN="${CFT_LISTEN:-0.0.0.0}"
+    export CFT_PORT="${TRIM_SERVICE_PORT:-8710}"
+
+    log_msg "Starting ${TRIM_APPNAME:-cf-tunnel-optimizer} ${TRIM_APPVER:-} on ${CFT_LISTEN}:${CFT_PORT}"
+    nohup "${APP_BIN}" >> "${LOG_FILE}" 2>&1 &
+    printf '%s' "$!" > "${PID_FILE}"
+
+    local count=0
+    while [ "${count}" -lt 5 ]; do
+        if is_running; then
+            return 0
+        fi
+        sleep 1
+        count=$((count + 1))
+    done
+
+    log_msg "启动失败，最近日志如下"
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+        tail -n 40 "${LOG_FILE}" > "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
+    fi
+    return 1
+}
+
+stop_process() {
+    local pid count=0
+    pid="$(read_pid)"
+    if [ -z "${pid}" ]; then
+        rm -f "${PID_FILE}"
+        return 0
+    fi
+
+    if kill -0 "${pid}" 2>/dev/null; then
+        log_msg "Stopping PID ${pid}"
+        kill -TERM "${pid}" 2>/dev/null || true
+        while kill -0 "${pid}" 2>/dev/null && [ "${count}" -lt 15 ]; do
+            sleep 1
+            count=$((count + 1))
+        done
+        if kill -0 "${pid}" 2>/dev/null; then
+            log_msg "PID ${pid} 未在 15 秒内退出，发送 KILL"
+            kill -KILL "${pid}" 2>/dev/null || true
+        fi
+    fi
+
+    rm -f "${PID_FILE}"
+    return 0
+}
+
+case "${1:-}" in
+    start)
+        start_process
+        ;;
+    stop)
+        stop_process
+        ;;
+    restart)
+        stop_process && start_process
+        ;;
+    status)
+        if is_running; then
+            exit 0
+        fi
+        exit 3
+        ;;
+    *)
+        [ -n "${TRIM_TEMP_LOGFILE:-}" ] && printf '未知命令：%s\n' "${1:-}" > "${TRIM_TEMP_LOGFILE}"
+        exit 1
+        ;;
+esac

@@ -1,0 +1,42 @@
+[package]
+name = "cf-tunnel-optimizer"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Cloudflare Tunnel 加速一体化工具：按域名定向测速优选、公网 DNS 自动更新、内置 cloudflared 全生命周期管控"
+license = "MIT"
+
+[[bin]]
+name = "cf-tunnel-optimizer"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", features = ["macros"] }
+tokio = { version = "1", features = ["full"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["fs", "trace", "compression-gzip"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "stream"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-appender = "0.2"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+thiserror = "2"
+anyhow = "1"
+bcrypt = "0.15"
+aes-gcm = "0.10"
+base64 = "0.22"
+rand = "0.8"
+cron = "0.12"
+ipnet = "2"
+futures = "0.3"
+bytes = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

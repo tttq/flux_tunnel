@@ -1,0 +1,33 @@
+services:
+  cf-tunnel-optimizer:
+    build: .
+    image: cf-tunnel-optimizer:latest
+    container_name: cf-tunnel-optimizer
+    restart: unless-stopped
+    ports:
+      - "8710:8710"
+    environment:
+      CFT_DATA_DIR: /app/data
+      CFT_STATIC_DIR: /app/static
+      CFT_LISTEN: 0.0.0.0
+      CFT_PORT: 8710
+      TZ: Asia/Shanghai
+      # 留空则首次启动生成随机密码并打印到容器日志
+      CFT_ADMIN_PASSWORD: ${CFT_ADMIN_PASSWORD:-}
+      # 建议填写你的局域网/反代出口网段，例如 192.168.1.0/24
+      CFT_WHITELIST: ${CFT_WHITELIST:-}
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8710/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

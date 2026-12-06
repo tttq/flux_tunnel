@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  check:
+    name: Rust checks
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Validate packaging files
+        shell: bash
+        run: |
+          python3 -m py_compile scripts/package_release.py scripts/build_fnos_fpk.py
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          for path in [
+              Path("packaging/fnos/config/privilege"),
+              Path("packaging/fnos/config/resource"),
+              Path("packaging/fnos/app/ui/config"),
+              Path("packaging/fnos/wizard/install"),
+          ]:
+              json.loads(path.read_text(encoding="utf-8"))
+              print(f"ok {path}")
+          PY
+          for script in packaging/fnos/cmd/*; do
+            bash -n "${script}"
+          done
+          test -f packaging/fnos/ICON.PNG
+          test -f packaging/fnos/ICON_256.PNG
+          test -f packaging/fnos/app/ui/images/icon_64.png
+          test -f packaging/fnos/app/ui/images/icon_256.png

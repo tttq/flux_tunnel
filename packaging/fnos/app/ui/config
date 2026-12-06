@@ -1,0 +1,13 @@
+{
+  ".url": {
+    "cf-tunnel-optimizer.main": {
+      "title": "CF 隧道加速工具",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "http",
+      "port": "8710",
+      "url": "/",
+      "allUsers": true
+    }
+  }
+}

@@ -1,0 +1,18 @@
+#!/bin/bash
+set -u
+
+# 安装向导中的密码只用于首次启动时写入配置；应用生成密码哈希后即可删除该文件。
+ENV_FILE="${TRIM_PKGETC}/admin.env"
+
+if [ -n "${wizard_admin_password:-}" ]; then
+    mkdir -p "${TRIM_PKGETC}"
+    encoded="$(printf '%s' "${wizard_admin_password}" | base64 | tr -d '\n')"
+    umask 077
+    printf 'CFT_ADMIN_PASSWORD_B64=%s\n' "${encoded}" > "${ENV_FILE}"
+    chmod 600 "${ENV_FILE}" 2>/dev/null || true
+    if [ "$(id -u)" = "0" ] && [ -n "${TRIM_USERNAME:-}" ]; then
+        chown "${TRIM_USERNAME}:${TRIM_GROUPNAME:-${TRIM_USERNAME}}" "${ENV_FILE}" 2>/dev/null || true
+    fi
+fi
+
+exit 0

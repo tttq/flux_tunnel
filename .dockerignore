@@ -1,0 +1,10 @@
+# syntax=docker/dockerfile:1
+target
+data
+data-test
+.git
+.gitignore
+*.log
+body.txt
+ui-shots
+.DS_Store

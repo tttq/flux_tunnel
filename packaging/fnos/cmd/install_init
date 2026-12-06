@@ -1,0 +1,4 @@
+#!/bin/bash
+set -u
+mkdir -p "${TRIM_PKGVAR}" "${TRIM_PKGETC}"
+exit 0

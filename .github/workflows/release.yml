@@ -1,0 +1,254 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号（留空则读取 Cargo.toml）"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  version:
+    name: Resolve version
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          if [ -n "${INPUT_VERSION:-}" ]; then
+            VERSION="${INPUT_VERSION#v}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="$(python3 - <<'PY'
+          import pathlib
+          import re
+          text = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
+          match = re.search(r'(?ms)^\[package\].*?^version\s*=\s*"([^"]+)"', text)
+          if not match:
+              raise SystemExit("Cargo.toml 中找不到 package.version")
+          print(match.group(1))
+          PY
+          )"
+          fi
+          if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; then
+            echo "非法版本号：${VERSION}" >&2
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-amd64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            binary: target/x86_64-unknown-linux-gnu/release/cf-tunnel-optimizer
+            package_platform: linux
+            package_arch: amd64
+            python: python3
+            cross: false
+          - name: linux-arm64
+            os: ubuntu-22.04
+            target: aarch64-unknown-linux-gnu
+            binary: target/aarch64-unknown-linux-gnu/release/cf-tunnel-optimizer
+            package_platform: linux
+            package_arch: arm64
+            python: python3
+            cross: true
+          - name: macos-amd64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            binary: target/x86_64-apple-darwin/release/cf-tunnel-optimizer
+            package_platform: macos
+            package_arch: amd64
+            python: python3
+            cross: false
+          - name: macos-arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+            binary: target/aarch64-apple-darwin/release/cf-tunnel-optimizer
+            package_platform: macos
+            package_arch: arm64
+            python: python3
+            cross: false
+          - name: windows-amd64
+            os: windows-2022
+            target: x86_64-pc-windows-msvc
+            binary: target/x86_64-pc-windows-msvc/release/cf-tunnel-optimizer.exe
+            package_platform: windows
+            package_arch: amd64
+            python: python
+            cross: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Install cross
+        if: matrix.cross
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+
+      - name: Build
+        shell: bash
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          if [ "${{ matrix.cross }}" = "true" ]; then
+            cross build --release --locked --target "${{ matrix.target }}"
+          else
+            cargo build --release --locked --target "${{ matrix.target }}"
+          fi
+
+      - name: Package archive
+        shell: bash
+        run: |
+          ${{ matrix.python }} scripts/package_release.py \
+            --binary "${{ matrix.binary }}" \
+            --platform "${{ matrix.package_platform }}" \
+            --arch "${{ matrix.package_arch }}" \
+            --version "${{ needs.version.outputs.version }}" \
+            --output-dir dist
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  fnos:
+    name: Build fnOS FPK
+    needs: [version, build]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install fnpack
+        shell: bash
+        run: |
+          curl -fsSL "https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64" -o /tmp/fnpack
+          sudo install -m 0755 /tmp/fnpack /usr/local/bin/fnpack
+          fnpack --help
+
+      - name: Download Linux binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-linux-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Extract Linux binaries
+        shell: bash
+        run: |
+          mkdir -p build/linux-amd64 build/linux-arm64
+          AMD64_ARCHIVE="$(find artifacts -maxdepth 1 -name '*-linux-amd64.tar.gz' -print -quit)"
+          ARM64_ARCHIVE="$(find artifacts -maxdepth 1 -name '*-linux-arm64.tar.gz' -print -quit)"
+          test -n "${AMD64_ARCHIVE}" && test -n "${ARM64_ARCHIVE}"
+          tar -xzf "${AMD64_ARCHIVE}" -C build/linux-amd64 --strip-components=1
+          tar -xzf "${ARM64_ARCHIVE}" -C build/linux-arm64 --strip-components=1
+          test -x build/linux-amd64/cf-tunnel-optimizer
+          test -x build/linux-arm64/cf-tunnel-optimizer
+
+      - name: Prepare signing material
+        shell: bash
+        env:
+          FNOS_DEV_KEY: ${{ secrets.FNOS_DEV_KEY }}
+          FNOS_DEV_CERT: ${{ secrets.FNOS_DEV_CERT }}
+        run: |
+          printf '%s' "${FNOS_DEV_KEY}" > /tmp/developer.key
+          printf '%s' "${FNOS_DEV_CERT}" > /tmp/developer.crt
+          chmod 600 /tmp/developer.key /tmp/developer.crt
+
+      - name: Build fnOS packages
+        shell: bash
+        env:
+          FNOS_DEV_KEY: ${{ secrets.FNOS_DEV_KEY }}
+          FNOS_DEV_CERT: ${{ secrets.FNOS_DEV_CERT }}
+        run: |
+          SIGN_ARGS=()
+          if [ -n "${FNOS_DEV_KEY:-}" ] && [ -n "${FNOS_DEV_CERT:-}" ]; then
+            SIGN_ARGS=(--sign-key /tmp/developer.key --sign-cert /tmp/developer.crt)
+          else
+            echo "未配置 FNOS_DEV_KEY / FNOS_DEV_CERT，将生成仅用于本地调试的未签名 FPK。"
+          fi
+
+          python3 scripts/build_fnos_fpk.py \
+            --binary build/linux-amd64/cf-tunnel-optimizer \
+            --arch x86 \
+            --version "${{ needs.version.outputs.version }}" \
+            --fnpack /usr/local/bin/fnpack \
+            --output-dir dist \
+            "${SIGN_ARGS[@]}"
+
+          python3 scripts/build_fnos_fpk.py \
+            --binary build/linux-arm64/cf-tunnel-optimizer \
+            --arch arm \
+            --version "${{ needs.version.outputs.version }}" \
+            --fnpack /usr/local/bin/fnpack \
+            --output-dir dist \
+            "${SIGN_ARGS[@]}"
+
+      - name: Upload fnOS packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-fnos
+          path: dist/*.fpk
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [version, build, fnos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: List release assets
+        shell: bash
+        run: ls -lh dist
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: CF 隧道加速工具 ${{ needs.version.outputs.version }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: dist/*

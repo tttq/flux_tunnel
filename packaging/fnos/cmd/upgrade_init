@@ -1,0 +1,6 @@
+#!/bin/bash
+set -u
+
+# 升级前尽量停止旧进程，升级完成后由应用中心重新启动。
+"$(dirname "$0")/main" stop || true
+exit 0
