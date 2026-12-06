@@ -13,6 +13,7 @@
 
 ### 变更
 
+- 项目技术名与发布包统一为 `flux_tunnel`：Cargo 包/二进制、systemd、Docker、fnOS 应用标识、压缩包与 FPK 文件名均使用该名称；界面显示名仍为「CF 隧道加速工具」。
 - 飞牛桌面入口改为 `type: iframe`，应用在 fnOS 桌面窗口内打开。
 - 安全响应头移除 `X-Frame-Options: DENY`，改为按请求 Host 生成 `frame-ancestors 'self' http://<host>:* https://<host>:*`，并支持 `CFT_FRAME_ANCESTORS` 覆盖。
 - 部署文档补充 fnOS FPK 安装、iframe/HTTPS 注意事项、GitHub Actions 与多平台产物说明。

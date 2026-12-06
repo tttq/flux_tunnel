@@ -114,7 +114,7 @@ impl DnsService {
             Vec::new()
         };
         let http = reqwest::Client::builder()
-            .user_agent("cf-tunnel-optimizer/1.0")
+            .user_agent("flux_tunnel/1.0")
             .timeout(Duration::from_secs(12))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());

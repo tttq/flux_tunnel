@@ -1,5 +1,5 @@
 [package]
-name = "cf-tunnel-optimizer"
+name = "flux_tunnel"
 version = "1.0.0"
 edition = "2021"
 rust-version = "1.82"
@@ -7,7 +7,7 @@ description = "Cloudflare Tunnel 加速一体化工具：按域名定向测速�
 license = "MIT"
 
 [[bin]]
-name = "cf-tunnel-optimizer"
+name = "flux_tunnel"
 path = "src/main.rs"
 
 [dependencies]

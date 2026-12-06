@@ -17,7 +17,7 @@ import tarfile
 from pathlib import Path
 
 
-APP_NAME = "cf-tunnel-optimizer"
+APP_NAME = "flux_tunnel"
 SERVICE_PORT = "8710"
 
 
@@ -146,7 +146,7 @@ def verify_package(stage: Path, version: str, arch: str) -> None:
     ui = json.loads((stage / "app" / "ui" / "config").read_text(encoding="utf-8"))
     entry = ui.get(".url", {}).get(f"{APP_NAME}.main")
     if not entry:
-        raise ValueError("app/ui/config is missing the cf-tunnel-optimizer.main entry")
+        raise ValueError("app/ui/config is missing the flux_tunnel.main entry")
     if entry.get("type") != "iframe":
         raise ValueError("fnOS desktop entry must use type=iframe")
     if str(entry.get("port")) != SERVICE_PORT:

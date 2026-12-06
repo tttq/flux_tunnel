@@ -254,7 +254,7 @@ flowchart LR
 
 ## 五、项目代码目录结构
 ```
-cf-tunnel-optimizer/
+flux_tunnel/
 ├── src/                     # Rust 后端核心源码
 │   ├── main.rs              # 程序主入口，初始化各模块、启动Web服务
 │   ├── config/              # 配置管理模块

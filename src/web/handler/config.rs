@@ -154,7 +154,7 @@ pub async fn backup(
     let redacted = query.redacted.unwrap_or(true);
     let json_text = state.config.backup_json(redacted).await?;
     let filename = format!(
-        "cf-tunnel-config-{}-{}.json",
+        "flux_tunnel-config-{}-{}.json",
         if redacted { "redacted" } else { "full" },
         chrono::Local::now().format("%Y%m%d-%H%M%S")
     );

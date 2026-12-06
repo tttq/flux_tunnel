@@ -15,7 +15,7 @@ RUN apt-get update \
     && useradd --uid 10001 --gid cft --home-dir /app --no-create-home --shell /usr/sbin/nologin cft
 
 WORKDIR /app
-COPY --from=builder /build/target/release/cf-tunnel-optimizer /app/cf-tunnel-optimizer
+COPY --from=builder /build/target/release/flux_tunnel /app/flux_tunnel
 COPY static /app/static
 COPY config /app/config
 COPY LICENSE /app/LICENSE
@@ -36,4 +36,4 @@ VOLUME ["/app/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8710/api/health >/dev/null || exit 1
 
-ENTRYPOINT ["/app/cf-tunnel-optimizer"]
+ENTRYPOINT ["/app/flux_tunnel"]

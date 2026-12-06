@@ -2,7 +2,7 @@
 set -u
 
 APP_HOME="${TRIM_APPDEST:-$(cd "$(dirname "$0")/.." && pwd)}"
-APP_BIN="${APP_HOME}/cf-tunnel-optimizer"
+APP_BIN="${APP_HOME}/flux_tunnel"
 DATA_DIR="${TRIM_PKGVAR:-${APP_HOME}/data}"
 PID_FILE="${DATA_DIR}/app.pid"
 LOG_FILE="${DATA_DIR}/app.log"
@@ -60,7 +60,7 @@ start_process() {
     export CFT_LISTEN="${CFT_LISTEN:-0.0.0.0}"
     export CFT_PORT="${TRIM_SERVICE_PORT:-8710}"
 
-    log_msg "Starting ${TRIM_APPNAME:-cf-tunnel-optimizer} ${TRIM_APPVER:-} on ${CFT_LISTEN}:${CFT_PORT}"
+    log_msg "Starting ${TRIM_APPNAME:-flux_tunnel} ${TRIM_APPVER:-} on ${CFT_LISTEN}:${CFT_PORT}"
     nohup "${APP_BIN}" >> "${LOG_FILE}" 2>&1 &
     printf '%s' "$!" > "${PID_FILE}"
 

@@ -1,8 +1,8 @@
 services:
-  cf-tunnel-optimizer:
+  flux_tunnel:
     build: .
-    image: cf-tunnel-optimizer:latest
-    container_name: cf-tunnel-optimizer
+    image: flux_tunnel:latest
+    container_name: flux_tunnel
     restart: unless-stopped
     ports:
       - "8710:8710"

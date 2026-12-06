@@ -1,6 +1,6 @@
 # CF 隧道加速工具 · 部署说明
 
-面向 `cf-tunnel-optimizer` v1.0.0。程序为单二进制 + `static/` 静态资源目录；运行后首次启动会自动创建数据目录、生成配置文件与随机管理员密码。GitHub Release 同时提供 Linux / macOS / Windows 压缩包和飞牛 fnOS FPK 安装包。
+面向 `flux_tunnel` v1.0.0。程序为单二进制 + `static/` 静态资源目录；运行后首次启动会自动创建数据目录、生成配置文件与随机管理员密码。GitHub Release 同时提供 Linux / macOS / Windows 压缩包和飞牛 fnOS FPK 安装包。项目技术名与发行包名为 `flux_tunnel`，界面显示名仍为「CF 隧道加速工具」。
 
 ## 1. 环境要求
 
@@ -12,7 +12,7 @@
 ## 2. Docker Compose（推荐）
 
 ```bash
-cd cf-tunnel-optimizer
+cd flux_tunnel
 mkdir -p data
 # 数据目录需要给容器内 UID 10001 写权限
 sudo chown -R 10001:10001 data
@@ -43,48 +43,48 @@ docker compose up -d --build
 ## 3. Docker 直接运行
 
 ```bash
-docker build -t cf-tunnel-optimizer:1.0.0 .
+docker build -t flux_tunnel:1.0.0 .
 docker run -d \
-  --name cf-tunnel-optimizer \
+  --name flux_tunnel \
   --restart unless-stopped \
   -p 8710:8710 \
   -v "$PWD/data:/app/data" \
   -e CFT_ADMIN_PASSWORD='请替换为强密码' \
   -e CFT_WHITELIST='192.168.1.0/24' \
-  cf-tunnel-optimizer:1.0.0
+  flux_tunnel:1.0.0
 ```
 
 ## 4. 二进制部署
 
 ```bash
 cargo build --release --locked
-sudo mkdir -p /opt/cf-tunnel-optimizer
-sudo cp target/release/cf-tunnel-optimizer /opt/cf-tunnel-optimizer/
-sudo cp -r static config /opt/cf-tunnel-optimizer/
-sudo mkdir -p /opt/cf-tunnel-optimizer/data
-sudo chown -R cft:cft /opt/cf-tunnel-optimizer   # 需先创建 cft 用户
+sudo mkdir -p /opt/flux_tunnel
+sudo cp target/release/flux_tunnel /opt/flux_tunnel/
+sudo cp -r static config /opt/flux_tunnel/
+sudo mkdir -p /opt/flux_tunnel/data
+sudo chown -R cft:cft /opt/flux_tunnel   # 需先创建 cft 用户
 ```
 
 前台试运行：
 
 ```bash
 sudo -u cft env \
-  CFT_DATA_DIR=/opt/cf-tunnel-optimizer/data \
-  CFT_STATIC_DIR=/opt/cf-tunnel-optimizer/static \
+  CFT_DATA_DIR=/opt/flux_tunnel/data \
+  CFT_STATIC_DIR=/opt/flux_tunnel/static \
   CFT_PORT=8710 \
-  /opt/cf-tunnel-optimizer/cf-tunnel-optimizer
+  /opt/flux_tunnel/flux_tunnel
 ```
 
 ### systemd
 
 ```bash
-sudo cp deploy/cf-tunnel-optimizer.service /etc/systemd/system/
+sudo cp deploy/flux_tunnel.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now cf-tunnel-optimizer
-sudo journalctl -u cf-tunnel-optimizer -f
+sudo systemctl enable --now flux_tunnel
+sudo journalctl -u flux_tunnel -f
 ```
 
-服务文件中的 `EnvironmentFile=-/etc/cf-tunnel-optimizer.env` 可放置敏感变量，建议权限 `600`：
+服务文件中的 `EnvironmentFile=-/etc/flux_tunnel.env` 可放置敏感变量，建议权限 `600`：
 
 ```ini
 CFT_ADMIN_PASSWORD=请替换为强密码
@@ -158,7 +158,7 @@ location / {
 
 ## 10. 飞牛 fnOS FPK
 
-Release 资产中的 `cf-tunnel-optimizer-<版本>-fnos-x86.fpk` 与 `cf-tunnel-optimizer-<版本>-fnos-arm.fpk` 分别对应 x86_64 与 ARM64 飞牛设备。
+Release 资产中的 `flux_tunnel-<版本>-fnos-x86.fpk` 与 `flux_tunnel-<版本>-fnos-arm.fpk` 分别对应 x86_64 与 ARM64 飞牛设备。
 
 安装步骤：
 
@@ -179,7 +179,7 @@ FPK 固定使用 `8710` 端口，桌面入口配置为 `app/ui/config` 中的 `t
 
 ```bash
 CFT_FRAME_ANCESTORS="https://nas.example.com:5667" \
-CFT_PORT=8710 ./cf-tunnel-optimizer
+CFT_PORT=8710 ./flux_tunnel
 ```
 
 `CFT_FRAME_ANCESTORS` 接受空格分隔的 CSP source list。只有在明确接受点击劫持风险时才使用 `*`。FPK 场景可以把覆盖项写入 fnOS 应用配置目录下的 `app.env`（生命周期脚本中的 `TRIM_PKGETC/app.env`），重启应用后生效，例如 `CFT_FRAME_ANCESTORS="https://nas.example.com:5667"`。
@@ -192,18 +192,18 @@ CFT_PORT=8710 ./cf-tunnel-optimizer
 
 `.github/workflows/release.yml` 在推送 `v*` 标签时构建并发布：
 
-- `cf-tunnel-optimizer-<版本>-linux-amd64.tar.gz`
-- `cf-tunnel-optimizer-<版本>-linux-arm64.tar.gz`
-- `cf-tunnel-optimizer-<版本>-macos-amd64.tar.gz`
-- `cf-tunnel-optimizer-<版本>-macos-arm64.tar.gz`
-- `cf-tunnel-optimizer-<版本>-windows-amd64.zip`
-- `cf-tunnel-optimizer-<版本>-fnos-x86.fpk`
-- `cf-tunnel-optimizer-<版本>-fnos-arm.fpk`
+- `flux_tunnel-<版本>-linux-amd64.tar.gz`
+- `flux_tunnel-<版本>-linux-arm64.tar.gz`
+- `flux_tunnel-<版本>-macos-amd64.tar.gz`
+- `flux_tunnel-<版本>-macos-arm64.tar.gz`
+- `flux_tunnel-<版本>-windows-amd64.zip`
+- `flux_tunnel-<版本>-fnos-x86.fpk`
+- `flux_tunnel-<版本>-fnos-arm.fpk`
 - `SHA256SUMS`（所有发布资产的 SHA-256 校验值）
 
 也可以在 Actions 页面手动运行 `Release`（`workflow_dispatch`），只生成 Actions Artifacts，不创建 GitHub Release。版本号默认读取 `Cargo.toml`；标签发布时使用标签中的版本（去掉前缀 `v`）。
 
-macOS 压缩包未做 Apple 签名/公证，首次运行可能被 Gatekeeper 拦截；可在 Finder 中右键「打开」，或执行 `xattr -dr com.apple.quarantine cf-tunnel-optimizer`。Windows 压缩包未做代码签名，SmartScreen 可能提示未知发布者。
+macOS 压缩包未做 Apple 签名/公证，首次运行可能被 Gatekeeper 拦截；可在 Finder 中右键「打开」，或执行 `xattr -dr com.apple.quarantine flux_tunnel`。Windows 压缩包未做代码签名，SmartScreen 可能提示未知发布者。
 
 FPK 默认生成未签名包，适合手动安装和本地调试；提交飞牛应用中心需要开发者证书。配置仓库 Secrets `FNOS_DEV_KEY` 与 `FNOS_DEV_CERT` 后，流水线会自动改用 `fnpack --key ... --cert ...` 签名。
 
@@ -212,12 +212,12 @@ FPK 默认生成未签名包，适合手动安装和本地调试；提交飞牛�
 ```bash
 # 多平台压缩包
 python3 scripts/package_release.py \
-  --binary target/release/cf-tunnel-optimizer \
+  --binary target/release/flux_tunnel \
   --platform linux --arch amd64 --version 1.0.0 --output-dir dist
 
 # fnOS FPK（需要 fnpack 1.3.4+）
 python3 scripts/build_fnos_fpk.py \
-  --binary target/release/cf-tunnel-optimizer \
+  --binary target/release/flux_tunnel \
   --arch x86 --version 1.0.0 \
   --fnpack /usr/local/bin/fnpack --output-dir dist
 ```

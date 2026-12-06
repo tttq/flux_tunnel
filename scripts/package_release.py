@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package a cf-tunnel-optimizer release for one platform/architecture."""
+"""Package a flux_tunnel release for one platform/architecture."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def set_executable(path: Path) -> None:
 
 
 def build_stage(repo_root: Path, stage: Path, args: argparse.Namespace) -> None:
-    binary_name = "cf-tunnel-optimizer.exe" if args.platform == "windows" else "cf-tunnel-optimizer"
+    binary_name = "flux_tunnel.exe" if args.platform == "windows" else "flux_tunnel"
     binary = Path(args.binary).expanduser().resolve()
     if not binary.is_file():
         raise FileNotFoundError(f"binary not found: {binary}")
@@ -53,15 +53,15 @@ def build_stage(repo_root: Path, stage: Path, args: argparse.Namespace) -> None:
 
     if args.platform == "linux":
         copy_file(
-            repo_root / "deploy" / "cf-tunnel-optimizer.service",
-            stage / "deploy" / "cf-tunnel-optimizer.service",
+            repo_root / "deploy" / "flux_tunnel.service",
+            stage / "deploy" / "flux_tunnel.service",
         )
 
     (stage / "README.txt").write_text(
         "CF 隧道加速工具\n"
         f"版本：{args.version}\n"
         f"平台：{args.platform}-{args.arch}\n\n"
-        "解压后直接运行 cf-tunnel-optimizer（Windows 为 cf-tunnel-optimizer.exe）。\n"
+        "解压后直接运行 flux_tunnel（Windows 为 flux_tunnel.exe）。\n"
         "首次运行会在当前目录创建 data/，并在日志中打印初始管理员密码；\n"
         "也可以设置 CFT_ADMIN_PASSWORD 指定首次启动密码。\n"
         "详细部署、反向代理与环境变量说明见 DEPLOYMENT.md。\n",
@@ -73,7 +73,7 @@ def make_tar_gz(stage: Path, root_name: str, archive: Path) -> None:
     def normalize_mode(member: tarfile.TarInfo) -> tarfile.TarInfo:
         # tar.add preserves POSIX modes, but a binary staged on Windows may not
         # have the executable bit yet.
-        if member.name == f"{root_name}/cf-tunnel-optimizer":
+        if member.name == f"{root_name}/flux_tunnel":
             member.mode = 0o755
         return member
 
@@ -89,7 +89,7 @@ def make_zip(stage: Path, root_name: str, archive: Path) -> None:
                 continue
             info = zipfile.ZipInfo.from_file(path, arcname)
             info.compress_type = zipfile.ZIP_DEFLATED
-            if path.name == "cf-tunnel-optimizer.exe":
+            if path.name == "flux_tunnel.exe":
                 info.external_attr = (0o755 & 0xFFFF) << 16
             with path.open("rb") as src, zf.open(info, "w") as dst:
                 shutil.copyfileobj(src, dst)
@@ -99,7 +99,7 @@ def main() -> None:
     args = parse_args()
     repo_root = Path(args.repo_root).resolve()
     version = args.version.lstrip("v")
-    root_name = f"cf-tunnel-optimizer-{version}-{args.platform}-{args.arch}"
+    root_name = f"flux_tunnel-{version}-{args.platform}-{args.arch}"
     output_dir = Path(args.output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 

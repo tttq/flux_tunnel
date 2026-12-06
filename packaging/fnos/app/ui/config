@@ -1,6 +1,6 @@
 {
   ".url": {
-    "cf-tunnel-optimizer.main": {
+    "flux_tunnel.main": {
       "title": "CF 隧道加速工具",
       "icon": "images/icon_{0}.png",
       "type": "iframe",

@@ -64,35 +64,35 @@ jobs:
           - name: linux-amd64
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            binary: target/x86_64-unknown-linux-gnu/release/cf-tunnel-optimizer
+            binary: target/x86_64-unknown-linux-gnu/release/flux_tunnel
             package_platform: linux
             package_arch: amd64
             python: python3
           - name: linux-arm64
             os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
-            binary: target/aarch64-unknown-linux-gnu/release/cf-tunnel-optimizer
+            binary: target/aarch64-unknown-linux-gnu/release/flux_tunnel
             package_platform: linux
             package_arch: arm64
             python: python3
           - name: macos-amd64
             os: macos-15-intel
             target: x86_64-apple-darwin
-            binary: target/x86_64-apple-darwin/release/cf-tunnel-optimizer
+            binary: target/x86_64-apple-darwin/release/flux_tunnel
             package_platform: macos
             package_arch: amd64
             python: python3
           - name: macos-arm64
             os: macos-15
             target: aarch64-apple-darwin
-            binary: target/aarch64-apple-darwin/release/cf-tunnel-optimizer
+            binary: target/aarch64-apple-darwin/release/flux_tunnel
             package_platform: macos
             package_arch: arm64
             python: python3
           - name: windows-amd64
             os: windows-2022
             target: x86_64-pc-windows-msvc
-            binary: target/x86_64-pc-windows-msvc/release/cf-tunnel-optimizer.exe
+            binary: target/x86_64-pc-windows-msvc/release/flux_tunnel.exe
             package_platform: windows
             package_arch: amd64
             python: python
@@ -163,8 +163,8 @@ jobs:
           test -n "${AMD64_ARCHIVE}" && test -n "${ARM64_ARCHIVE}"
           tar -xzf "${AMD64_ARCHIVE}" -C build/linux-amd64 --strip-components=1
           tar -xzf "${ARM64_ARCHIVE}" -C build/linux-arm64 --strip-components=1
-          test -x build/linux-amd64/cf-tunnel-optimizer
-          test -x build/linux-arm64/cf-tunnel-optimizer
+          test -x build/linux-amd64/flux_tunnel
+          test -x build/linux-arm64/flux_tunnel
 
       - name: Prepare signing material
         shell: bash
@@ -190,7 +190,7 @@ jobs:
           fi
 
           python3 scripts/build_fnos_fpk.py \
-            --binary build/linux-amd64/cf-tunnel-optimizer \
+            --binary build/linux-amd64/flux_tunnel \
             --arch x86 \
             --version "${{ needs.version.outputs.version }}" \
             --fnpack /usr/local/bin/fnpack \
@@ -198,7 +198,7 @@ jobs:
             "${SIGN_ARGS[@]}"
 
           python3 scripts/build_fnos_fpk.py \
-            --binary build/linux-arm64/cf-tunnel-optimizer \
+            --binary build/linux-arm64/flux_tunnel \
             --arch arm \
             --version "${{ needs.version.outputs.version }}" \
             --fnpack /usr/local/bin/fnpack \
@@ -242,7 +242,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: CF 隧道加速工具 ${{ needs.version.outputs.version }}
+          name: flux_tunnel ${{ needs.version.outputs.version }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: dist/*

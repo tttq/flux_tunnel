@@ -1,4 +1,4 @@
-appname=cf-tunnel-optimizer
+appname=flux_tunnel
 version=@VERSION@
 display_name=CF 隧道加速工具
 desc=Cloudflare Tunnel 加速一体化工具：按域名测速优选、公网 DNS 自动更新、cloudflared 隧道全生命周期管控。
@@ -6,8 +6,8 @@ source=thirdparty
 platform=@PLATFORM@
 maintainer=flux_tunnel
 desktop_uidir=ui
-desktop_applaunchname=cf-tunnel-optimizer.main
+desktop_applaunchname=flux_tunnel.main
 service_port=8710
 checkport=true
 ctl_stop=true
-changelog=新增 fnOS 桌面 iframe 入口、GitHub Actions 多平台构建与安装包。
+changelog=项目标识统一为 flux_tunnel，新增 fnOS 桌面 iframe 入口与 GitHub Actions 多平台构建。

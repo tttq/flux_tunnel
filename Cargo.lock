@@ -225,7 +225,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "cf-tunnel-optimizer"
+name = "flux_tunnel"
 version = "1.0.0"
 dependencies = [
  "aes-gcm",

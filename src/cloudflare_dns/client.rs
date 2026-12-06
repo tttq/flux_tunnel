@@ -68,7 +68,7 @@ pub struct CfClient {
 impl CfClient {
     pub fn new(token: String) -> Self {
         let http = Client::builder()
-            .user_agent("cf-tunnel-optimizer/1.0")
+            .user_agent("flux_tunnel/1.0")
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(20))
             .build()
@@ -208,7 +208,7 @@ impl CfClient {
             "content": content,
             "proxied": proxied,
             "ttl": ttl,
-            "comment": "managed by cf-tunnel-optimizer"
+            "comment": "managed by flux_tunnel"
         });
         self.send(
             Method::POST,

@@ -52,7 +52,7 @@ impl SpeedtestService {
         let _ = tokio::fs::create_dir_all(&dir).await;
         let latest = history::load_latest_map(&dir).await;
         let http = reqwest::Client::builder()
-            .user_agent("cf-tunnel-optimizer/1.0")
+            .user_agent("flux_tunnel/1.0")
             .connect_timeout(Duration::from_secs(6))
             .timeout(Duration::from_secs(15))
             .build()

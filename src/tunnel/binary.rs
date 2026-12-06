@@ -164,7 +164,7 @@ struct LatestRelease {
 
 async fn latest_remote_version() -> Option<String> {
     let client = reqwest::Client::builder()
-        .user_agent("cf-tunnel-optimizer/1.0")
+        .user_agent("flux_tunnel/1.0")
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(10))
         .build()
@@ -184,7 +184,7 @@ async fn latest_remote_version() -> Option<String> {
 
 async fn download_binary(url: &str, path: &Path, logs: &Arc<LogStore>) -> AppResult<()> {
     let client = reqwest::Client::builder()
-        .user_agent("cf-tunnel-optimizer/1.0")
+        .user_agent("flux_tunnel/1.0")
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(600))
         .build()

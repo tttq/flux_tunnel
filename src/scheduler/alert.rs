@@ -52,7 +52,7 @@ impl AlertDispatcher {
         }
 
         let text = format!("【CF 隧道加速工具】{message}");
-        let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "cf-tunnel-optimizer".to_string());
+        let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "flux_tunnel".to_string());
         let mut delivered = 0usize;
         for channel in cfg.alerts.channels.iter().filter(|c| c.enabled) {
             let url = channel.url.trim();

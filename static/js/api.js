@@ -199,7 +199,7 @@
     update: (patch) => request('/config', { method: 'POST', body: patch }),
     backup: (redacted) => download('/config/backup?redacted=' + (redacted ? 'true' : 'false'), {
       method: 'POST',
-      fallbackName: 'cf-tunnel-config.json'
+      fallbackName: 'flux_tunnel-config.json'
     }),
     restore: (value) => request('/config/restore', { method: 'POST', body: value }),
     reset: () => request('/config/reset', { method: 'POST', body: {} }),
