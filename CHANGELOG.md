@@ -18,6 +18,10 @@
 - 安全响应头移除 `X-Frame-Options: DENY`，改为按请求 Host 生成 `frame-ancestors 'self' http://<host>:* https://<host>:*`，并支持 `CFT_FRAME_ANCESTORS` 覆盖。
 - 部署文档补充 fnOS FPK 安装、iframe/HTTPS 注意事项、GitHub Actions 与多平台产物说明。
 
+### 修复
+
+- 修复 Windows 下未签名 FPK 重打包时丢失外层 gzip 压缩，导致 fnOS 安装时报「不是有效的 fpk 文件」。
+
 ## [1.0.0] - 2026-12-06
 
 ### 新增

@@ -88,7 +88,11 @@ def normalize_unsigned_fpk(path: Path) -> None:
         raise ValueError("FPK manifest is missing a checksum line")
 
     temporary = path.with_name(path.name + ".tmp")
-    with tarfile.open(temporary, mode="w", format=tarfile.USTAR_FORMAT) as target:
+    # fnpack writes a gzip-compressed tar; keep the outer container gzip so
+    # fnOS accepts the repacked unsigned package.
+    with tarfile.open(
+        temporary, mode="w:gz", format=tarfile.USTAR_FORMAT
+    ) as target:
         for member, data in entries:
             normalized = copy.copy(member)
             if member.name == "app.tgz":
@@ -109,6 +113,8 @@ def normalize_unsigned_fpk(path: Path) -> None:
             else:
                 normalized.mode = 0o755
                 target.addfile(normalized)
+    if temporary.read_bytes()[:2] != b"\x1f\x8b":
+        raise ValueError("normalized FPK is not gzip-compressed")
     temporary.replace(path)
 
 
