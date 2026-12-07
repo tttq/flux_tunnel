@@ -120,6 +120,7 @@ pub async fn overview(State(state): State<Arc<AppState>>) -> AppResult<impl Into
             "warning": run.warning,
         })),
         "tunnel": tunnel,
+        "saas": state.saas.quick_summary().await,
         "dns": {
             "token_set": !cfg.cloudflare.api_token_enc.is_empty(),
             "zone_count": cfg.cloudflare.zones.len(),

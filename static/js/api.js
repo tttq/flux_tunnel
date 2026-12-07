@@ -145,6 +145,16 @@
       request('/auth/password', { method: 'POST', body: { old_password: oldPassword, new_password: newPassword } })
   };
 
+  api.setup = {
+    status: () => request('/setup/status'),
+    complete: (payload) => request('/setup/complete', { method: 'POST', body: payload })
+  };
+
+  api.runtime = {
+    status: () => request('/system/runtime'),
+    update: (payload) => request('/system/runtime', { method: 'POST', body: payload })
+  };
+
   api.dashboard = {
     overview: () => request('/dashboard/overview')
   };
@@ -198,6 +208,22 @@
   api.logs = {
     list: (params) => request('/logs/list' + query(params)),
     exportUrl: (params) => '/api/logs/export' + query(params)
+  };
+
+  api.saas = {
+    status: () => request('/saas/status'),
+    config: () => request('/saas/config'),
+    saveConfig: (payload) => request('/saas/config', { method: 'POST', body: payload }),
+    preflight: (input) => request('/saas/preflight', { method: 'POST', body: input }),
+    plan: (input) => request('/saas/plan', { method: 'POST', body: input }),
+    apply: (payload) => request('/saas/apply', { method: 'POST', body: payload }),
+    job: (id) => request('/saas/jobs/' + encodeURIComponent(id)),
+    cancel: (id) => request('/saas/jobs/' + encodeURIComponent(id) + '/cancel', { method: 'POST', body: {} }),
+    verify: (deep) => request('/saas/verify', { method: 'POST', body: { deep: deep !== false } }),
+    refresh: () => request('/saas/refresh', { method: 'POST', body: { force: true } }),
+    rollback: (payload) => request('/saas/rollback', { method: 'POST', body: payload }),
+    history: (limit) => request('/saas/history' + query({ limit: limit || 30 })),
+    diagnostics: () => request('/saas/diagnostics')
   };
 
   api.config = {

@@ -16,6 +16,8 @@ use tokio::sync::{Mutex, RwLock};
 use crate::cloudflare_dns::DnsService;
 use crate::common::log::LogStore;
 use crate::config::ConfigManager;
+use crate::runtime::RuntimeService;
+use crate::saas::SaasService;
 use crate::scheduler::alert::AlertDispatcher;
 use crate::scheduler::ScheduleSnapshot;
 use crate::speedtest::SpeedtestService;
@@ -30,6 +32,8 @@ pub struct AppState {
     pub dns: Arc<DnsService>,
     pub tunnel: Arc<TunnelManager>,
     pub alerts: Arc<AlertDispatcher>,
+    pub saas: Arc<SaasService>,
+    pub runtime: Arc<RuntimeService>,
     pub sessions: Arc<RwLock<HashMap<String, Session>>>,
     pub login_guard: Arc<Mutex<HashMap<String, LoginAttempt>>>,
     pub schedule: Arc<std::sync::Mutex<ScheduleSnapshot>>,

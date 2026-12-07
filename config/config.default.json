@@ -1,5 +1,5 @@
 {
-  "version": "1.0.2",
+  "version": "1.2.0",
   "server": {
     "listen": "0.0.0.0",
     "port": 8710,
@@ -16,7 +16,8 @@
     "session_timeout_minutes": 120,
     "remember_days": 7,
     "max_login_attempts": 5,
-    "lock_minutes": 10
+    "lock_minutes": 10,
+    "onboarding_completed": false
   },
   "speedtest": {
     "enabled": true,
@@ -79,6 +80,39 @@
       60
     ]
   },
+  "saas": {
+    "enabled": false,
+    "saas_zone_id": "",
+    "saas_zone_name": "",
+    "customer_zone_id": "",
+    "customer_zone_name": "",
+    "tunnel_id": "",
+    "tunnel_name": "",
+    "public_hostname": "",
+    "fallback_origin": "",
+    "acceleration_hostname": "",
+    "acceleration_mode": "cname",
+    "preferred_target": "",
+    "preferred_ips": [],
+    "source_domain_id": null,
+    "record_count": 2,
+    "ttl": 300,
+    "ssl_method": "txt",
+    "allow_ingress_write": false,
+    "ingress_service": "http://127.0.0.1:8080",
+    "verify_path": "/",
+    "verify_expect_status": 200,
+    "verify_body_contains": null,
+    "activation_timeout_secs": 600,
+    "auto_refresh": true,
+    "refresh_cron": "0 55 */6 * * *",
+    "rollback_on_failure": true,
+    "saas_api_token_enc": "",
+    "customer_api_token_enc": "",
+    "last_state": "draft",
+    "last_verified_at": null,
+    "last_refresh_at": null
+  },
   "alerts": {
     "enabled": false,
     "channels": [],
@@ -86,9 +120,20 @@
       "node_switch",
       "tunnel_down",
       "update_failed",
-      "speedtest_error"
+      "speedtest_error",
+      "saas_provision_failed",
+      "saas_verify_failed",
+      "saas_refresh_failed",
+      "saas_rollback_failed",
+      "saas_rolled_back",
+      "saas_recovered"
     ],
     "silence_minutes": 10
+  },
+  "runtime": {
+    "background": true,
+    "autostart": false,
+    "open_browser": true
   },
   "ui": {
     "theme": "dark"

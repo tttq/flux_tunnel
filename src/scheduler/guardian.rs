@@ -22,6 +22,7 @@ struct GuardianState {
     failures: u32,
     next_retry_at: Option<chrono::DateTime<Utc>>,
     emergency_running: bool,
+    saas_failures: u32,
 }
 
 pub struct Guardian {
@@ -31,6 +32,7 @@ pub struct Guardian {
     tunnel: Arc<TunnelManager>,
     logs: Arc<LogStore>,
     alerts: Arc<AlertDispatcher>,
+    saas: Arc<crate::saas::SaasService>,
     state: Mutex<GuardianState>,
 }
 
@@ -42,6 +44,7 @@ impl Guardian {
         tunnel: Arc<TunnelManager>,
         logs: Arc<LogStore>,
         alerts: Arc<AlertDispatcher>,
+        saas: Arc<crate::saas::SaasService>,
     ) -> Arc<Self> {
         Arc::new(Self {
             config,
@@ -50,6 +53,7 @@ impl Guardian {
             tunnel,
             logs,
             alerts,
+            saas,
             state: Mutex::new(GuardianState::default()),
         })
     }
@@ -242,6 +246,60 @@ impl Guardian {
                                 total_failure = true;
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // SaaS 链路：只做轻量 DNS + 本地隧道检查，连续失败才回退，避免抖动。
+        if cfg.saas.enabled {
+            let health = self.saas.guardian_check().await;
+            if health.ok {
+                let mut state = self.state.lock().await;
+                if state.saas_failures > 0 {
+                    state.saas_failures = 0;
+                    drop(state);
+                    self.alerts
+                        .dispatch("saas_recovered", "SaaS 链路已恢复")
+                        .await;
+                }
+            } else {
+                let failures = {
+                    let mut state = self.state.lock().await;
+                    state.saas_failures += 1;
+                    state.saas_failures
+                };
+                self.logs.warn(
+                    "saas",
+                    format!(
+                        "SaaS 健康检查失败（第 {failures} 次）：{}",
+                        health.messages.join("；")
+                    ),
+                );
+                if failures == 3 {
+                    self.alerts
+                        .dispatch(
+                            "saas_verify_failed",
+                            format!("SaaS 链路连续 3 次检查失败：{}", health.messages.join("；")),
+                        )
+                        .await;
+                } else if failures >= 6 && cfg.saas.rollback_on_failure {
+                    let path_ok = health.tunnel_ok;
+                    if self.saas.is_busy() {
+                        self.logs
+                            .warn("saas", "SaaS 正在执行任务，暂不自动回退，等待任务结束");
+                    } else if path_ok {
+                        if let Err(err) = self.saas.auto_fallback(&health.messages.join("；")).await
+                        {
+                            self.logs.error("saas", format!("SaaS 自动回退失败：{err}"));
+                        }
+                        let mut state = self.state.lock().await;
+                        state.saas_failures = 0;
+                    } else {
+                        self.logs.warn(
+                            "saas",
+                            "Tunnel 本身不健康，暂不执行 SaaS 自动回退，等待隧道恢复",
+                        );
                     }
                 }
             }

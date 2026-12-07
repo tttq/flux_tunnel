@@ -8,6 +8,8 @@
 /data-test/
 
 # 本地测试产物
+/data-*-test/
+/data-firstrun-test*/
 *.log
 body.txt
 ui-shots/

@@ -89,7 +89,7 @@
   window.Views.settings = {
     async render(container) {
       let disposed = false;
-      let state = { config: null, paths: null };
+      let state = { config: null, paths: null, runtime: null };
 
       container.innerHTML =
         '<div class="page" id="settings-page">' +
@@ -104,6 +104,19 @@
       const root = container.querySelector('#settings-page');
       const body = root.querySelector('#settings-body');
 
+      function runtimeDetail(runtime) {
+        const rows = [
+          ['运行状态', runtime.running_in_background ? '后台进程' : (runtime.service_managed ? '系统服务' : '前台进程')],
+          ['开机自启', runtime.service_managed ? '由系统服务托管' : (runtime.autostart_installed ? '已安装' : '未安装')],
+          ['进程 PID', runtime.pid ? String(runtime.pid) : '—'],
+          ['自启位置', runtime.autostart_location || '—'],
+          ['数据目录', runtime.data_dir || '—']
+        ];
+        return '<div class="runtime-status">' + rows.map(([label, value]) =>
+          '<div class="runtime-status__item"><span>' + CFT.escape(label) + '</span><b class="mono">' + CFT.escape(value) + '</b></div>'
+        ).join('') + '</div>';
+      }
+
       function renderBody(config) {
         const server = config.server || {};
         const auth = config.auth || {};
@@ -113,6 +126,8 @@
         const scheduler = config.scheduler || {};
         const alerts = config.alerts || {};
         const ui = config.ui || {};
+        const runtimeCfg = config.runtime || {};
+        const runtimeState = state.runtime || {};
         const schedule = config.schedule || {};
         const events = alerts.events || [];
 
@@ -142,12 +157,31 @@
                 '<div class="topcoat-card__body settings-form">' +
                   '<div class="form-grid">' +
                     field('主题', select('theme', ui.theme || 'dark', [{ value: 'dark', label: '深色（默认）' }, { value: 'light', label: '浅色' }]), '切换后立即生效，并保存为默认主题') +
-                    field('当前版本', '<input class="topcoat-text-input" value="v' + CFT.escape(config.version || '1.0.2') + '" readonly>') +
+                    field('当前版本', '<input class="topcoat-text-input" value="v' + CFT.escape(config.version || '1.2.0') + '" readonly>') +
                   '</div>' +
                   '<div class="safety-note">' + CFT.icon('info') + '<span>控制台为 Topcoat 风格轻量页面，全部静态资源本地托管，不依赖外部 CDN 与字体，可在内网离线使用。</span></div>' +
                 '</div>' +
                 '<div class="topcoat-card__footer form-actions"><span class="muted fs-11">主题同时保存在浏览器本地</span>' +
                   '<button class="topcoat-button topcoat-button--cta" type="submit">保存偏好</button></div>' +
+              '</form>' +
+            '</div>' +
+            /* 后台运行 */
+            '<div class="topcoat-card settings-span">' +
+              '<div class="topcoat-card__header"><div class="topcoat-card__title">' + CFT.icon('zap') + '后台运行与开机自启</div>' +
+                '<span class="topcoat-badge ' + ((runtimeState.running_in_background || runtimeState.service_managed) ? 'topcoat-badge--success' : 'topcoat-badge--muted') + '">' +
+                  CFT.escape(runtimeState.service_managed ? '由系统服务托管' : (runtimeState.running_in_background ? '后台进程运行中' : '前台进程')) + '</span></div>' +
+              '<form id="form-runtime">' +
+                '<div class="topcoat-card__body settings-form">' +
+                  '<div class="form-grid form-grid--3">' +
+                    switchRow('runtime_background', '后台运行', runtimeCfg.background !== false, '开启后交互式启动会派生独立进程；关闭终端或桌面窗口不会停止服务') +
+                    switchRow('runtime_autostart', '开机自启', !!runtimeCfg.autostart, '登录系统后自动拉起后台服务；需要先启用后台运行') +
+                    switchRow('runtime_open_browser', '启动后打开浏览器', runtimeCfg.open_browser !== false, '仅在交互式启动并派生后台进程时生效') +
+                  '</div>' +
+                  '<div id="runtime-detail">' + runtimeDetail(runtimeState) + '</div>' +
+                  '<div class="safety-note">' + CFT.icon('info') + '<span>后台运行开关对下一次启动生效；当前进程不会被强制结束。Docker / systemd / fnOS 包由外部服务管理器托管，开机自启请在对应管理器中配置。</span></div>' +
+                '</div>' +
+                '<div class="topcoat-card__footer form-actions"><span class="muted fs-11">Windows 写入 HKCU Run，Linux 使用 systemd user unit / XDG autostart，macOS 使用 LaunchAgent</span>' +
+                  '<button class="topcoat-button topcoat-button--cta" type="submit">保存运行设置</button></div>' +
               '</form>' +
             '</div>' +
             /* 访问控制 */
@@ -276,7 +310,7 @@
                     field('通道数量', '<span class="muted fs-12">' + CFT.fmt.num((alerts.channels || []).length) + ' 个已配置</span>') +
                   '</div>' +
                   '<div class="topcoat-field"><span class="topcoat-label">触发事件</span><div class="checkline">' +
-                    [['node_switch', '节点切换'], ['tunnel_down', '隧道断开'], ['update_failed', '更新失败'], ['speedtest_error', '测速异常']].map(([value, label]) =>
+                    [['node_switch', '节点切换'], ['tunnel_down', '隧道断开'], ['update_failed', '更新失败'], ['speedtest_error', '测速异常'], ['saas_provision_failed', 'SaaS 配置失败'], ['saas_verify_failed', 'SaaS 验证失败'], ['saas_refresh_failed', 'SaaS 刷新失败'], ['saas_rollback_failed', 'SaaS 回滚失败'], ['saas_rolled_back', 'SaaS 已回滚'], ['saas_recovered', 'SaaS 已恢复']].map(([value, label]) =>
                       '<label class="topcoat-checkbox"><input type="checkbox" name="alert-event" value="' + value + '"' + (events.indexOf(value) >= 0 ? ' checked' : '') + '><span class="topcoat-checkbox__box"></span><span>' + label + '</span></label>'
                     ).join('') +
                   '</div></div>' +
@@ -320,8 +354,14 @@
             '</div>' +
           '</div>';
 
-        root.querySelector('#settings-version').textContent = 'v' + (config.version || '1.0.2');
+        root.querySelector('#settings-version').textContent = 'v' + (config.version || '1.2.0');
         bindThemePreview();
+        const managed = !!(state.runtime && state.runtime.service_managed);
+        const autostartInput = root.querySelector('input[name="runtime_autostart"]');
+        if (autostartInput && managed) {
+          autostartInput.disabled = true;
+          autostartInput.checked = true;
+        }
       }
 
       function bindThemePreview() {
@@ -484,6 +524,32 @@
           return;
         }
 
+        if (form.id === 'form-runtime') {
+          CFT.setBusy(submitter, true, '保存中…');
+          try {
+            const result = await api.runtime.update({
+              background: checked(form, 'runtime_background'),
+              autostart: checked(form, 'runtime_autostart'),
+              open_browser: checked(form, 'runtime_open_browser')
+            });
+            if (result.status) {
+              state.runtime = result.status;
+              state.config.runtime = {
+                background: result.status.background,
+                autostart: result.status.autostart,
+                open_browser: result.status.open_browser
+              };
+            }
+            CFT.toast(result.message || '运行设置已保存', 'success');
+            renderBody(state.config);
+          } catch (error) {
+            CFT.toast(error.message, 'error', 7000);
+          } finally {
+            CFT.setBusy(submitter, false);
+          }
+          return;
+        }
+
         if (form.id === 'form-alerts') {
           const alerts = clone(state.config.alerts);
           alerts.enabled = checked(form, 'alerts_enabled');
@@ -629,9 +695,13 @@
       async function load(showLoading) {
         if (showLoading) body.innerHTML = CFT.loading('读取系统配置…');
         try {
-          const config = await api.config.get();
+          const [config, runtime] = await Promise.all([
+            api.config.get(),
+            api.runtime.status().catch(() => null)
+          ]);
           if (disposed) return;
           state.config = config;
+          state.runtime = runtime;
           renderBody(config);
           api.config.paths().then((paths) => {
             if (disposed) return;
@@ -655,4 +725,5 @@
     }
   };
 })();
+
 

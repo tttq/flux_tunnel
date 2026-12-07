@@ -9,7 +9,7 @@ use tokio::sync::RwLock;
 use crate::common::error::{AppError, AppResult};
 use crate::common::utils::{atomic_write, mask_secret, random_password};
 use crate::config::crypto::SecretCrypto;
-use crate::config::schema::{AppConfig, CONFIG_VERSION};
+use crate::config::schema::{AppConfig, ZoneConfig, CONFIG_VERSION};
 
 #[derive(Clone)]
 pub struct ConfigManager {
@@ -52,6 +52,27 @@ impl ConfigManager {
             && !SecretCrypto::is_encrypted(&cfg.tunnel.token_enc)
         {
             cfg.tunnel.token_enc = cipher.encrypt(cfg.tunnel.token_enc.trim())?;
+        }
+        if !cfg.saas.saas_api_token_enc.trim().is_empty()
+            && !SecretCrypto::is_encrypted(&cfg.saas.saas_api_token_enc)
+        {
+            cfg.saas.saas_api_token_enc = cipher.encrypt(cfg.saas.saas_api_token_enc.trim())?;
+        }
+        if !cfg.saas.customer_api_token_enc.trim().is_empty()
+            && !SecretCrypto::is_encrypted(&cfg.saas.customer_api_token_enc)
+        {
+            cfg.saas.customer_api_token_enc =
+                cipher.encrypt(cfg.saas.customer_api_token_enc.trim())?;
+        }
+
+        // 旧版本没有 onboarding 标记：已有密码且至少配置过一种 Cloudflare
+        // 凭证的实例视为已完成初始化，避免升级后重复弹出向导。全新实例保持 false。
+        if !cfg.auth.onboarding_completed
+            && !cfg.auth.password_hash.trim().is_empty()
+            && (!cfg.tunnel.token_enc.trim().is_empty()
+                || !cfg.cloudflare.api_token_enc.trim().is_empty())
+        {
+            cfg.auth.onboarding_completed = true;
         }
 
         let mut generated_password = None;
@@ -185,6 +206,54 @@ impl ConfigManager {
         Ok(token)
     }
 
+    /// 解密 SaaS Zone 的独立 Token；未配置时返回 None（调用方回退全局 Token）。
+    pub async fn saas_api_token(&self) -> AppResult<Option<String>> {
+        let cfg = self.snapshot().await;
+        if cfg.saas.saas_api_token_enc.trim().is_empty() {
+            return Ok(None);
+        }
+        let token = self.cipher.decrypt(&cfg.saas.saas_api_token_enc)?;
+        Ok(Some(token).filter(|value| !value.trim().is_empty()))
+    }
+
+    /// 解密客户 Zone 的独立 Token；未配置时返回 None（调用方回退全局 Token）。
+    pub async fn customer_api_token(&self) -> AppResult<Option<String>> {
+        let cfg = self.snapshot().await;
+        if cfg.saas.customer_api_token_enc.trim().is_empty() {
+            return Ok(None);
+        }
+        let token = self.cipher.decrypt(&cfg.saas.customer_api_token_enc)?;
+        Ok(Some(token).filter(|value| !value.trim().is_empty()))
+    }
+
+    /// 保存 SaaS / 客户 Zone 的独立 Token；传空字符串表示清除。
+    pub async fn set_saas_tokens(
+        &self,
+        saas_token: Option<&str>,
+        customer_token: Option<&str>,
+    ) -> AppResult<()> {
+        let saas_enc = match saas_token {
+            Some(value) if !value.trim().is_empty() => Some(self.cipher.encrypt(value.trim())?),
+            Some(_) => Some(String::new()),
+            None => None,
+        };
+        let customer_enc = match customer_token {
+            Some(value) if !value.trim().is_empty() => Some(self.cipher.encrypt(value.trim())?),
+            Some(_) => Some(String::new()),
+            None => None,
+        };
+        self.mutate(|cfg| {
+            if let Some(value) = saas_enc {
+                cfg.saas.saas_api_token_enc = value;
+            }
+            if let Some(value) = customer_enc {
+                cfg.saas.customer_api_token_enc = value;
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
     pub async fn change_password(&self, old: &str, new: &str) -> AppResult<()> {
         validate_password(new)?;
         let cfg = self.snapshot().await;
@@ -223,6 +292,7 @@ impl ConfigManager {
                 "remember_days": cfg.auth.remember_days,
                 "max_login_attempts": cfg.auth.max_login_attempts,
                 "lock_minutes": cfg.auth.lock_minutes,
+                "onboarding_completed": cfg.auth.onboarding_completed,
             },
             "speedtest": cfg.speedtest,
             "dns": cfg.dns,
@@ -254,6 +324,40 @@ impl ConfigManager {
             "scheduler": cfg.scheduler,
             "alerts": cfg.alerts,
             "ui": cfg.ui,
+            "runtime": cfg.runtime,
+            "saas": {
+                "enabled": cfg.saas.enabled,
+                "saas_zone_id": cfg.saas.saas_zone_id,
+                "saas_zone_name": cfg.saas.saas_zone_name,
+                "customer_zone_id": cfg.saas.customer_zone_id,
+                "customer_zone_name": cfg.saas.customer_zone_name,
+                "tunnel_id": cfg.saas.tunnel_id,
+                "tunnel_name": cfg.saas.tunnel_name,
+                "public_hostname": cfg.saas.public_hostname,
+                "fallback_origin": cfg.saas.fallback_origin,
+                "acceleration_hostname": cfg.saas.acceleration_hostname,
+                "acceleration_mode": cfg.saas.acceleration_mode,
+                "preferred_target": cfg.saas.preferred_target,
+                "preferred_ips": cfg.saas.preferred_ips,
+                "source_domain_id": cfg.saas.source_domain_id,
+                "record_count": cfg.saas.record_count,
+                "ttl": cfg.saas.ttl,
+                "ssl_method": cfg.saas.ssl_method,
+                "allow_ingress_write": cfg.saas.allow_ingress_write,
+                "ingress_service": cfg.saas.ingress_service,
+                "verify_path": cfg.saas.verify_path,
+                "verify_expect_status": cfg.saas.verify_expect_status,
+                "verify_body_contains": cfg.saas.verify_body_contains,
+                "activation_timeout_secs": cfg.saas.activation_timeout_secs,
+                "auto_refresh": cfg.saas.auto_refresh,
+                "refresh_cron": cfg.saas.refresh_cron,
+                "rollback_on_failure": cfg.saas.rollback_on_failure,
+                "saas_api_token_set": !cfg.saas.saas_api_token_enc.trim().is_empty(),
+                "customer_api_token_set": !cfg.saas.customer_api_token_enc.trim().is_empty(),
+                "last_state": cfg.saas.last_state,
+                "last_verified_at": cfg.saas.last_verified_at,
+                "last_refresh_at": cfg.saas.last_refresh_at,
+            },
             "domains": cfg.domains,
         })
     }
@@ -264,6 +368,8 @@ impl ConfigManager {
         if redacted {
             cfg.cloudflare.api_token_enc.clear();
             cfg.tunnel.token_enc.clear();
+            cfg.saas.saas_api_token_enc.clear();
+            cfg.saas.customer_api_token_enc.clear();
             cfg.auth.password_hash.clear();
         }
         Ok(serde_json::to_string_pretty(&cfg)?)
@@ -287,6 +393,12 @@ impl ConfigManager {
         if incoming.tunnel.token_enc.trim().is_empty() {
             incoming.tunnel.token_enc = current.tunnel.token_enc.clone();
         }
+        if incoming.saas.saas_api_token_enc.trim().is_empty() {
+            incoming.saas.saas_api_token_enc = current.saas.saas_api_token_enc.clone();
+        }
+        if incoming.saas.customer_api_token_enc.trim().is_empty() {
+            incoming.saas.customer_api_token_enc = current.saas.customer_api_token_enc.clone();
+        }
         if !incoming.cloudflare.api_token_enc.trim().is_empty()
             && !SecretCrypto::is_encrypted(&incoming.cloudflare.api_token_enc)
         {
@@ -299,6 +411,20 @@ impl ConfigManager {
         {
             incoming.tunnel.token_enc = self.cipher.encrypt(incoming.tunnel.token_enc.trim())?;
         }
+        if !incoming.saas.saas_api_token_enc.trim().is_empty()
+            && !SecretCrypto::is_encrypted(&incoming.saas.saas_api_token_enc)
+        {
+            incoming.saas.saas_api_token_enc = self
+                .cipher
+                .encrypt(incoming.saas.saas_api_token_enc.trim())?;
+        }
+        if !incoming.saas.customer_api_token_enc.trim().is_empty()
+            && !SecretCrypto::is_encrypted(&incoming.saas.customer_api_token_enc)
+        {
+            incoming.saas.customer_api_token_enc = self
+                .cipher
+                .encrypt(incoming.saas.customer_api_token_enc.trim())?;
+        }
         if !incoming.cloudflare.api_token_enc.trim().is_empty() {
             self.cipher
                 .decrypt(&incoming.cloudflare.api_token_enc)
@@ -309,8 +435,77 @@ impl ConfigManager {
                 .decrypt(&incoming.tunnel.token_enc)
                 .map_err(|_| AppError::bad_request("备份中的隧道 Token 无法使用当前主密钥解密，请先配置 data/secret.key 或重新填写 Token"))?;
         }
+        if !incoming.saas.saas_api_token_enc.trim().is_empty() {
+            self.cipher
+                .decrypt(&incoming.saas.saas_api_token_enc)
+                .map_err(|_| {
+                    AppError::bad_request("备份中的 SaaS Token 无法使用当前主密钥解密，请重新填写")
+                })?;
+        }
+        if !incoming.saas.customer_api_token_enc.trim().is_empty() {
+            self.cipher
+                .decrypt(&incoming.saas.customer_api_token_enc)
+                .map_err(|_| {
+                    AppError::bad_request(
+                        "备份中的客户 Zone Token 无法使用当前主密钥解密，请重新填写",
+                    )
+                })?;
+        }
         normalize_config(&mut incoming)?;
         self.replace(incoming).await
+    }
+
+    /// 首次初始化：一次性写入管理员账号、密码、Tunnel Token、API Token 与
+    /// Account ID，并同步 Zone 列表。任何一步失败都不会部分落盘。
+    pub async fn complete_onboarding(
+        &self,
+        username: &str,
+        password: &str,
+        tunnel_token: &str,
+        cf_token: &str,
+        account_id: &str,
+        zones: Vec<ZoneConfig>,
+    ) -> AppResult<()> {
+        if self.snapshot().await.auth.onboarding_completed {
+            return Err(AppError::bad_request("初始化已完成，不能重复提交"));
+        }
+        let username = username.trim();
+        if username.is_empty() || username.chars().count() > 64 {
+            return Err(AppError::bad_request("管理员用户名需为 1-64 个字符"));
+        }
+        validate_password(password)?;
+        if tunnel_token.trim().is_empty() {
+            return Err(AppError::bad_request("Tunnel Token 不能为空"));
+        }
+        if cf_token.trim().is_empty() {
+            return Err(AppError::bad_request("Cloudflare API Token 不能为空"));
+        }
+        if account_id.trim().is_empty() {
+            return Err(AppError::bad_request("Cloudflare Account ID 不能为空"));
+        }
+
+        let password_hash = bcrypt::hash(password, bcrypt::DEFAULT_COST)
+            .map_err(|e| AppError::internal(format!("密码哈希失败：{e}")))?;
+        let tunnel_enc = self.cipher.encrypt(tunnel_token.trim())?;
+        let cf_enc = self.cipher.encrypt(cf_token.trim())?;
+        let username = username.to_string();
+        let account_id = account_id.trim().to_string();
+        self.mutate(|cfg| {
+            cfg.auth.username = username;
+            cfg.auth.password_hash = password_hash;
+            cfg.auth.onboarding_completed = true;
+            cfg.tunnel.token_enc = tunnel_enc;
+            cfg.cloudflare.api_token_enc = cf_enc;
+            cfg.cloudflare.account_id = account_id;
+            cfg.cloudflare.zones = zones;
+        })
+        .await?;
+
+        let completed = self.snapshot().await.auth.onboarding_completed;
+        if !completed {
+            return Err(AppError::bad_request("初始化已完成，请刷新页面"));
+        }
+        Ok(())
     }
 
     /// 恢复默认配置：保留当前用户名，重置密码并返回新密码。
@@ -524,6 +719,90 @@ pub fn normalize_config(cfg: &mut AppConfig) -> AppResult<()> {
         }
     }
 
+    // SaaS 配置：字段可留空（未配置），一旦填写则做格式归一化。
+    {
+        let zones = cfg.cloudflare.zones.clone();
+        let saas = &mut cfg.saas;
+        saas.acceleration_mode = saas.acceleration_mode.trim().to_ascii_lowercase();
+        if !matches!(saas.acceleration_mode.as_str(), "cname" | "a") {
+            saas.acceleration_mode = "cname".to_string();
+        }
+        saas.ssl_method = saas.ssl_method.trim().to_ascii_lowercase();
+        if !matches!(saas.ssl_method.as_str(), "txt" | "http") {
+            saas.ssl_method = "txt".to_string();
+        }
+        saas.record_count = saas.record_count.clamp(1, 10);
+        saas.ttl = saas.ttl.clamp(60, 86_400);
+        saas.activation_timeout_secs = saas.activation_timeout_secs.clamp(60, 1_800);
+        if saas.verify_expect_status < 100 || saas.verify_expect_status > 599 {
+            saas.verify_expect_status = 200;
+        }
+        let path = saas.verify_path.trim();
+        if !path.starts_with('/') || path.contains("..") || path.contains("://") {
+            saas.verify_path = "/".to_string();
+        } else {
+            saas.verify_path = path.to_string();
+        }
+        if saas.ingress_service.trim().is_empty() {
+            saas.ingress_service = "http://127.0.0.1:8080".to_string();
+        } else {
+            saas.ingress_service = saas.ingress_service.trim().to_string();
+        }
+        for (id, name) in [
+            (&mut saas.saas_zone_id, &mut saas.saas_zone_name),
+            (&mut saas.customer_zone_id, &mut saas.customer_zone_name),
+        ] {
+            *id = id.trim().to_string();
+            *name = name.trim().trim_end_matches('.').to_ascii_lowercase();
+            if let Some(zone) = zones.iter().find(|zone| zone.id == *id) {
+                *name = zone.name.clone();
+            }
+        }
+        for host in [
+            &mut saas.public_hostname,
+            &mut saas.fallback_origin,
+            &mut saas.acceleration_hostname,
+        ] {
+            if !host.trim().is_empty() {
+                *host = crate::common::utils::normalize_domain(host)?;
+            }
+        }
+        if !saas.preferred_target.trim().is_empty() {
+            saas.preferred_target = crate::common::utils::normalize_domain(&saas.preferred_target)?;
+        }
+        saas.preferred_ips = saas
+            .preferred_ips
+            .iter()
+            .map(|ip| ip.trim().to_string())
+            .filter(|ip| !ip.is_empty())
+            .collect();
+        if let Some(source) = &saas.source_domain_id {
+            let source = source.trim();
+            if source.is_empty() {
+                saas.source_domain_id = None;
+            } else {
+                saas.source_domain_id = Some(source.to_string());
+            }
+        }
+        if !saas.refresh_cron.trim().is_empty() {
+            saas.refresh_cron = crate::common::utils::normalize_cron(&saas.refresh_cron)?;
+            if std::str::FromStr::from_str(&saas.refresh_cron)
+                .map(|_: cron::Schedule| ())
+                .is_err()
+            {
+                return Err(AppError::bad_request(format!(
+                    "SaaS 刷新 cron 表达式无效：{}",
+                    saas.refresh_cron
+                )));
+            }
+        } else {
+            saas.refresh_cron = "0 55 */6 * * *".to_string();
+        }
+        if saas.last_state.trim().is_empty() {
+            saas.last_state = "draft".to_string();
+        }
+    }
+
     let mut seen_domains = std::collections::HashSet::new();
     let mut domains = Vec::new();
     for mut domain in std::mem::take(&mut cfg.domains) {
@@ -577,4 +856,66 @@ pub fn normalize_config(cfg: &mut AppConfig) -> AppResult<()> {
         true
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+
+    #[tokio::test]
+    async fn onboarding_persists_encrypted_credentials_and_flag() {
+        let dir = std::env::temp_dir().join(format!("cft-onboarding-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let (manager, generated) = ConfigManager::init(dir.clone()).await.unwrap();
+        assert!(generated.is_some());
+        assert!(!manager.snapshot().await.auth.onboarding_completed);
+
+        let zone = ZoneConfig {
+            id: "zone-id".to_string(),
+            name: "example.com".to_string(),
+            status: "active".to_string(),
+            enabled: true,
+            synced_at: Some(Utc::now()),
+        };
+        manager
+            .complete_onboarding(
+                "newadmin",
+                "NewPass123",
+                "tunnel-secret",
+                "api-secret",
+                "account-id",
+                vec![zone],
+            )
+            .await
+            .unwrap();
+
+        let cfg = manager.snapshot().await;
+        assert!(cfg.auth.onboarding_completed);
+        assert_eq!(cfg.auth.username, "newadmin");
+        assert!(bcrypt::verify("NewPass123", &cfg.auth.password_hash).unwrap());
+        assert!(cfg.tunnel.token_enc.starts_with("enc:v1:"));
+        assert!(cfg.cloudflare.api_token_enc.starts_with("enc:v1:"));
+        assert!(!cfg.tunnel.token_enc.contains("tunnel-secret"));
+        assert_eq!(cfg.cloudflare.account_id, "account-id");
+        assert_eq!(cfg.cloudflare.zones.len(), 1);
+        assert!(manager
+            .complete_onboarding(
+                "again",
+                "NewPass123",
+                "tunnel-secret",
+                "api-secret",
+                "account-id",
+                Vec::new(),
+            )
+            .await
+            .is_err());
+
+        let raw = tokio::fs::read_to_string(dir.join("config.json"))
+            .await
+            .unwrap();
+        assert!(!raw.contains("tunnel-secret"));
+        assert!(!raw.contains("api-secret"));
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
 }

@@ -175,6 +175,7 @@ pub async fn session_info(
         "expires_at": session.map(|s| s.expires_at),
         "version": cfg.version,
         "theme": cfg.ui.theme,
+        "onboarding_completed": cfg.auth.onboarding_completed,
     }))
 }
 

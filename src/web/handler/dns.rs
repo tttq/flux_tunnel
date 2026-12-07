@@ -117,7 +117,10 @@ pub async fn history(
     let changes = state
         .dns
         .history(query.limit.unwrap_or(50).clamp(1, 200))
-        .await;
+        .await
+        .into_iter()
+        .map(|change| change.sanitized())
+        .collect::<Vec<_>>();
     Ok(ok(changes))
 }
 

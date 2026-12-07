@@ -163,6 +163,34 @@
       '</div>';
   }
 
+  function saasCard(data) {
+    const saas = data.saas || {};
+    if (!saas.public_hostname && (saas.phase === 'draft' || !saas.phase)) {
+      return '<div class="topcoat-card">' +
+        '<div class="topcoat-card__header"><div class="topcoat-card__title">' + CFT.icon('zap') + 'SaaS 加速</div>' +
+          '<a href="#/saas" class="topcoat-button topcoat-button--ghost topcoat-button--sm">配置</a></div>' +
+        '<div class="topcoat-card__body"><div class="section-note">尚未配置 Cloudflare for SaaS 回源与优选入口。一键配置会在证书激活后自动切流，不影响现有内网穿透。</div></div></div>';
+    }
+    const phaseMap = { active: ['已启用', 'ok'], degraded: ['已回退', 'warn'], failed: ['失败', 'error'], failed_staged: ['验证失败', 'error'], applying: ['配置中', 'warn'], waiting_activation: ['等待证书', 'warn'], verifying: ['验证中', 'warn'], interrupted: ['已中断', 'error'] };
+    const phase = phaseMap[saas.phase] || [saas.phase || '未配置', 'warn'];
+    return '<div class="topcoat-card">' +
+      '<div class="topcoat-card__header"><div class="topcoat-card__title">' + CFT.icon('zap') + 'SaaS 加速</div>' +
+        '<a href="#/saas" class="topcoat-button topcoat-button--ghost topcoat-button--sm">管理</a></div>' +
+      '<div class="topcoat-card__body">' +
+        '<div class="row between" style="align-items:center;">' +
+          '<div><div class="mono" style="font-size:14px;color:var(--text);">' + CFT.escape(saas.public_hostname || '—') + '</div>' +
+            '<div class="fs-11 muted" style="margin-top:4px;">' + CFT.escape(saas.acceleration || '未设置加速入口') + '</div></div>' +
+          '<span class="topcoat-status-dot topcoat-status-dot--' + phase[1] + '" title="' + CFT.escape(phase[0]) + '"></span>' +
+        '</div>' +
+        '<div class="info-pairs mt-16">' +
+          '<div><div class="info-pair__label">状态</div><div class="info-pair__value">' + CFT.escape(phase[0]) + '</div></div>' +
+          '<div><div class="info-pair__label">Custom Hostname</div><div class="info-pair__value mono">' + CFT.escape(saas.custom_hostname_status || '—') + '</div></div>' +
+          '<div><div class="info-pair__label">SSL</div><div class="info-pair__value mono">' + CFT.escape(saas.ssl_status || '—') + '</div></div>' +
+          '<div><div class="info-pair__label">下次刷新</div><div class="info-pair__value">' + (saas.next_refresh_at ? CFT.fmt.relative(saas.next_refresh_at) : '未开启') + '</div></div>' +
+        '</div>' +
+      '</div></div>';
+  }
+
   function tunnelCard(data) {
     const tunnel = data.tunnel || {};
     const meta = CFT.tunnelMeta(tunnel);
@@ -401,6 +429,7 @@
             '</div>' +
             '<div class="dash-col">' +
               tunnelCard(data) +
+              saasCard(data) +
               logsCard(data) +
             '</div>' +
           '</div>';

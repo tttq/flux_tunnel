@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "flux_tunnel"
-version = "1.0.2"
+version = "1.2.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -425,6 +425,7 @@ dependencies = [
  "cron",
  "futures",
  "ipnet",
+ "libc",
  "rand 0.8.8",
  "reqwest",
  "serde",

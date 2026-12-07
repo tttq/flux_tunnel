@@ -5,12 +5,13 @@
   const CFT = window.CFT;
   const api = window.api;
 
-  const ROUTES = ['dashboard', 'speedtest', 'dns', 'tunnel', 'logs', 'settings'];
+  const ROUTES = ['dashboard', 'speedtest', 'dns', 'tunnel', 'saas', 'logs', 'settings'];
   const TITLES = {
     dashboard: '仪表盘',
     speedtest: '域名测速',
     dns: 'DNS 更新',
     tunnel: '内网穿透',
+    saas: 'SaaS 加速',
     logs: '日志中心',
     settings: '系统设置'
   };
@@ -148,6 +149,11 @@
         document.getElementById('view').innerHTML = '';
         document.getElementById('view').appendChild(errorPanel(error.message, false));
       }
+      return;
+    }
+
+    if (session.onboarding_completed === false && window.SetupWizard) {
+      window.SetupWizard.start(session);
       return;
     }
 

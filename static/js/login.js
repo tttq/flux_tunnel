@@ -22,6 +22,9 @@
     const params = new URLSearchParams(window.location.search);
     if (params.get('expired') === '1') {
       showError('登录状态已过期，请重新登录');
+    } else if (params.get('setup') === 'done') {
+      errorBox.textContent = '初始化已完成，请使用新的管理员账号和密码登录';
+      errorBox.classList.add('login-success', 'visible');
     }
 
     try {
@@ -31,6 +34,7 @@
 
     function showError(message) {
       errorBox.textContent = message || '';
+      errorBox.classList.remove('login-success');
       errorBox.classList.toggle('visible', !!message);
     }
 

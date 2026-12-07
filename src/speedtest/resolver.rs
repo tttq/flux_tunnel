@@ -146,3 +146,52 @@ pub async fn resolve_domain(
     // 单域名最多取 64 个节点，避免超大 IP 池拖慢单轮测速。
     Ok(unique.into_iter().take(64).collect())
 }
+
+/// 查询 CNAME 目标；没有 CNAME 记录时返回 None。
+pub async fn resolve_cname(http: &reqwest::Client, domain: &str) -> Option<String> {
+    for endpoint in DOH_ENDPOINTS {
+        let resp = match http
+            .get(*endpoint)
+            .query(&[("name", domain), ("type", "CNAME")])
+            .header("accept", "application/dns-json")
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => resp,
+            _ => continue,
+        };
+        let body: DohResponse = match resp.json().await {
+            Ok(body) => body,
+            Err(_) => continue,
+        };
+        if let Some(answer) = body.answer.into_iter().find(|answer| answer.rtype == 5) {
+            let target = answer
+                .data
+                .trim()
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
+            if !target.is_empty() {
+                return Some(target);
+            }
+        }
+    }
+    None
+}
+
+/// 跟随 CNAME 链，返回从直接目标开始的完整链路（最多 8 跳）。
+pub async fn resolve_cname_chain(http: &reqwest::Client, domain: &str) -> Vec<String> {
+    let mut chain = Vec::new();
+    let mut current = domain.trim_end_matches('.').to_ascii_lowercase();
+    for _ in 0..8 {
+        let Some(next) = resolve_cname(http, &current).await else {
+            break;
+        };
+        if chain.contains(&next) {
+            break;
+        }
+        chain.push(next.clone());
+        current = next;
+    }
+    chain
+}

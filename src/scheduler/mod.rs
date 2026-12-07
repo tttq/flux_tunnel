@@ -24,6 +24,7 @@ pub struct ScheduleSnapshot {
     pub speedtest_next: Option<DateTime<Utc>>,
     pub dns_next: Option<DateTime<Utc>>,
     pub tunnel_next: Option<DateTime<Utc>>,
+    pub saas_next: Option<DateTime<Utc>>,
 }
 
 pub async fn scheduler_loop(state: Arc<AppState>) {
@@ -56,6 +57,16 @@ pub async fn scheduler_loop(state: Arc<AppState>) {
             CronJob::new("0 50 */6 * * *").expect("default cron must be valid")
         }
     };
+    let mut saas_job = match CronJob::new(&cfg.saas.refresh_cron) {
+        Ok(job) => job,
+        Err(err) => {
+            state.logs.error(
+                "system",
+                format!("SaaS 刷新 cron 配置无效，使用默认值：{err}"),
+            );
+            CronJob::new("0 55 */6 * * *").expect("default cron must be valid")
+        }
+    };
 
     let mut ticker = tokio::time::interval(Duration::from_secs(15));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -78,12 +89,18 @@ pub async fn scheduler_loop(state: Arc<AppState>) {
                 .logs
                 .warn("system", format!("隧道优化 cron 更新失败：{err}"));
         }
+        if let Err(err) = saas_job.reload_if_changed(&cfg.saas.refresh_cron) {
+            state
+                .logs
+                .warn("system", format!("SaaS 刷新 cron 更新失败：{err}"));
+        }
         if let Ok(mut snapshot) = state.schedule.lock() {
             snapshot.enabled = cfg.scheduler.enabled;
             snapshot.guardian_enabled = cfg.scheduler.guardian_enabled;
             snapshot.speedtest_next = Some(speed_job.next_at());
             snapshot.dns_next = Some(dns_job.next_at());
             snapshot.tunnel_next = Some(tunnel_job.next_at());
+            snapshot.saas_next = Some(saas_job.next_at());
         }
         if !cfg.scheduler.enabled {
             continue;
@@ -106,6 +123,19 @@ pub async fn scheduler_loop(state: Arc<AppState>) {
             let cfg = cfg.clone();
             tokio::spawn(async move {
                 optimize_tunnel(&state, &cfg, "schedule").await;
+            });
+        }
+        if saas_job.due(now) && cfg.saas.enabled && cfg.saas.auto_refresh {
+            let state = state.clone();
+            tokio::spawn(async move {
+                match state.saas.refresh("schedule").await {
+                    Ok(result) => state
+                        .logs
+                        .info("saas", format!("SaaS 定时优选刷新完成：{}", result.message)),
+                    Err(err) => state
+                        .logs
+                        .warn("system", format!("SaaS 定时优选刷新失败：{err}")),
+                }
             });
         }
     }

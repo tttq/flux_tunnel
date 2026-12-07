@@ -6,7 +6,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-pub const CONFIG_VERSION: &str = "1.0.2";
+pub const CONFIG_VERSION: &str = "1.2.0";
 
 /// 应用全量配置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,6 +22,10 @@ pub struct AppConfig {
     pub scheduler: SchedulerConfig,
     pub alerts: AlertConfig,
     pub ui: UiConfig,
+    /// Cloudflare for SaaS 回源 + 优选入口一键配置。
+    pub saas: SaasConfig,
+    /// 进程驻留与开机自启策略。
+    pub runtime: RuntimeConfig,
     pub domains: Vec<DomainConfig>,
 }
 
@@ -38,6 +42,8 @@ impl Default for AppConfig {
             scheduler: SchedulerConfig::default(),
             alerts: AlertConfig::default(),
             ui: UiConfig::default(),
+            saas: SaasConfig::default(),
+            runtime: RuntimeConfig::default(),
             domains: Vec::new(),
         }
     }
@@ -78,6 +84,29 @@ impl AppConfig {
     }
 }
 
+/// 桌面端 / 单机部署的后台驻留策略。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RuntimeConfig {
+    /// 关闭控制台窗口后继续在后台运行；交互式启动时自动派生后台进程。
+    pub background: bool,
+    /// 登录系统后自动拉起后台服务（由程序写入注册表 / LaunchAgent / systemd user unit）。
+    pub autostart: bool,
+    /// 派生后台进程后自动打开默认浏览器。
+    pub open_browser: bool,
+}
+
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        Self {
+            // 默认支持后台驻留，符合“开启即默认后台运行”的预期。
+            background: true,
+            autostart: false,
+            open_browser: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ServerConfig {
@@ -114,6 +143,8 @@ pub struct AuthConfig {
     pub remember_days: u64,
     pub max_login_attempts: u32,
     pub lock_minutes: u64,
+    /// 首次登录初始化引导是否已完成。旧版本配置在加载时自动迁移。
+    pub onboarding_completed: bool,
 }
 
 impl Default for AuthConfig {
@@ -125,6 +156,7 @@ impl Default for AuthConfig {
             remember_days: 7,
             max_login_attempts: 5,
             lock_minutes: 10,
+            onboarding_completed: false,
         }
     }
 }
@@ -338,6 +370,12 @@ impl Default for AlertConfig {
                 "tunnel_down".to_string(),
                 "update_failed".to_string(),
                 "speedtest_error".to_string(),
+                "saas_provision_failed".to_string(),
+                "saas_verify_failed".to_string(),
+                "saas_refresh_failed".to_string(),
+                "saas_rollback_failed".to_string(),
+                "saas_rolled_back".to_string(),
+                "saas_recovered".to_string(),
             ],
             silence_minutes: 10,
         }
@@ -377,6 +415,123 @@ impl Default for UiConfig {
     fn default() -> Self {
         Self {
             theme: "dark".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SaasConfig {
+    /// 总开关，默认关闭，避免升级后自动改线上配置。
+    pub enabled: bool,
+
+    /// SaaS 加速域名 Zone（必须已启用 Cloudflare for SaaS）。
+    pub saas_zone_id: String,
+    pub saas_zone_name: String,
+
+    /// 客户访问域名所在 Zone。
+    pub customer_zone_id: String,
+    pub customer_zone_name: String,
+
+    /// 复用的 Tunnel ID / 名称。
+    pub tunnel_id: String,
+    pub tunnel_name: String,
+
+    /// Tunnel 公网主机名，例如 oes.777171.xyz。
+    pub public_hostname: String,
+
+    /// 回退源主机名，必须位于 saas_zone 下，例如 oes.e11.de5.net。
+    pub fallback_origin: String,
+
+    /// 加速入口主机名，必须位于 saas_zone 下，例如 js.e11.de5.net。
+    pub acceleration_hostname: String,
+
+    /// cname | a
+    pub acceleration_mode: String,
+
+    /// CNAME 模式的优选域名，例如 www.visa.cn。
+    pub preferred_target: String,
+
+    /// A 模式的优选 IP；为空时从测速结果取。
+    pub preferred_ips: Vec<String>,
+
+    /// A 模式关联的测速源域名 ID（复用现有 DomainConfig）。
+    pub source_domain_id: Option<String>,
+
+    /// A 模式写入的 A 记录数量。
+    pub record_count: usize,
+
+    /// 加速入口 TTL，建议 60～300。
+    pub ttl: u32,
+
+    /// txt | http
+    pub ssl_method: String,
+
+    /// 是否允许自动补全 Tunnel ingress（默认 false）。
+    pub allow_ingress_write: bool,
+
+    /// 自动补全 ingress 时使用的源站地址。
+    pub ingress_service: String,
+
+    /// 端到端验证路径与期望状态码。
+    pub verify_path: String,
+    pub verify_expect_status: u16,
+    pub verify_body_contains: Option<String>,
+
+    /// 等待 Custom Hostname / SSL 激活的最长秒数。
+    pub activation_timeout_secs: u64,
+
+    /// 定时刷新加速入口。
+    pub auto_refresh: bool,
+    pub refresh_cron: String,
+
+    /// 切流验证失败时自动回退到回退源。
+    pub rollback_on_failure: bool,
+
+    /// P1：跨账号可选 Token（AES 加密）。
+    pub saas_api_token_enc: String,
+    pub customer_api_token_enc: String,
+
+    /// 运行时状态，只读展示，由服务写回。
+    pub last_state: String,
+    pub last_verified_at: Option<DateTime<Utc>>,
+    pub last_refresh_at: Option<DateTime<Utc>>,
+}
+
+impl Default for SaasConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            saas_zone_id: String::new(),
+            saas_zone_name: String::new(),
+            customer_zone_id: String::new(),
+            customer_zone_name: String::new(),
+            tunnel_id: String::new(),
+            tunnel_name: String::new(),
+            public_hostname: String::new(),
+            fallback_origin: String::new(),
+            acceleration_hostname: String::new(),
+            acceleration_mode: "cname".to_string(),
+            preferred_target: String::new(),
+            preferred_ips: Vec::new(),
+            source_domain_id: None,
+            record_count: 2,
+            ttl: 300,
+            ssl_method: "txt".to_string(),
+            allow_ingress_write: false,
+            ingress_service: "http://127.0.0.1:8080".to_string(),
+            verify_path: "/".to_string(),
+            verify_expect_status: 200,
+            verify_body_contains: None,
+            activation_timeout_secs: 600,
+            auto_refresh: true,
+            refresh_cron: "0 55 */6 * * *".to_string(),
+            rollback_on_failure: true,
+            saas_api_token_enc: String::new(),
+            customer_api_token_enc: String::new(),
+            last_state: "draft".to_string(),
+            last_verified_at: None,
+            last_refresh_at: None,
         }
     }
 }

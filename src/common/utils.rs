@@ -31,12 +31,20 @@ pub async fn atomic_write(path: &Path, contents: &[u8]) -> AppResult<()> {
 }
 
 pub fn random_password(len: usize) -> String {
-    // 去掉易混淆字符，保证可抄写。
+    // 去掉易混淆字符，保证可抄写；同时保证至少包含一个字母和一个数字，
+    // 避免随机结果无法通过 validate_password 而导致首次启动失败。
     const CHARS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
     let mut rng = rand::thread_rng();
-    (0..len)
-        .map(|_| CHARS[rng.gen_range(0..CHARS.len())] as char)
-        .collect()
+    loop {
+        let password: String = (0..len)
+            .map(|_| CHARS[rng.gen_range(0..CHARS.len())] as char)
+            .collect();
+        let has_letter = password.chars().any(|c| c.is_ascii_alphabetic());
+        let has_digit = password.chars().any(|c| c.is_ascii_digit());
+        if has_letter && has_digit {
+            return password;
+        }
+    }
 }
 
 pub fn random_token(len: usize) -> String {
@@ -189,4 +197,19 @@ pub fn ip_diff_count(before: &[String], after: &[String]) -> usize {
     let before: std::collections::HashSet<&String> = before.iter().collect();
     let after_set: std::collections::HashSet<&String> = after.iter().collect();
     before.symmetric_difference(&after_set).count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_password_always_has_letter_and_digit() {
+        for _ in 0..200 {
+            let password = random_password(16);
+            assert_eq!(password.chars().count(), 16);
+            assert!(password.chars().any(|c| c.is_ascii_alphabetic()));
+            assert!(password.chars().any(|c| c.is_ascii_digit()));
+        }
+    }
 }

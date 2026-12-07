@@ -24,6 +24,11 @@ pub struct RecordSnapshot {
     pub content: String,
     pub proxied: bool,
     pub ttl: u32,
+    /// A / AAAA / CNAME / TXT；旧历史缺省时按 A 兼容。
+    #[serde(default)]
+    pub record_type: String,
+    #[serde(default)]
+    pub comment: Option<String>,
 }
 
 impl From<&CfRecord> for RecordSnapshot {
@@ -34,6 +39,22 @@ impl From<&CfRecord> for RecordSnapshot {
             content: record.content.clone(),
             proxied: record.proxied,
             ttl: record.ttl,
+            record_type: if record.record_type.trim().is_empty() {
+                "A".to_string()
+            } else {
+                record.record_type.clone()
+            },
+            comment: record.comment.clone(),
+        }
+    }
+}
+
+impl RecordSnapshot {
+    pub fn kind(&self) -> &str {
+        if self.record_type.trim().is_empty() {
+            "A"
+        } else {
+            self.record_type.as_str()
         }
     }
 }
@@ -57,6 +78,25 @@ pub struct DnsChange {
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub rolled_back: bool,
+}
+
+impl DnsChange {
+    /// SaaS 证书验证写入的 TXT 值不在 DNS 历史接口中回传。
+    pub fn sanitized(&self) -> Self {
+        if !self.trigger.starts_with("saas") {
+            return self.clone();
+        }
+        let mut out = self.clone();
+        out.new_ips = out.new_ips.iter().map(|_| "***".to_string()).collect();
+        for records in [&mut out.before, &mut out.after] {
+            for record in records {
+                if record.kind().eq_ignore_ascii_case("TXT") {
+                    record.content = "***".to_string();
+                }
+            }
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -128,8 +168,15 @@ impl DnsService {
         })
     }
 
-    async fn client(&self) -> AppResult<CfClient> {
+    pub(crate) async fn client(&self) -> AppResult<CfClient> {
         Ok(CfClient::new(self.config.cf_token().await?))
+    }
+
+    async fn client_with_token(&self, token: Option<&str>) -> AppResult<CfClient> {
+        match token {
+            Some(token) if !token.trim().is_empty() => Ok(CfClient::new(token.trim().to_string())),
+            _ => self.client().await,
+        }
     }
 
     /// 仅使用传入的 Token 做一次鉴权验证（保存前调用）。
@@ -392,6 +439,7 @@ impl DnsService {
                         &client,
                         &zone.id,
                         &record.id,
+                        "A",
                         ip,
                         true,
                         cfg.dns.ttl,
@@ -400,9 +448,17 @@ impl DnsService {
                     .await?;
                     applied.push(RecordSnapshot::from(&updated));
                 } else {
-                    let created =
-                        create_retry(&client, &zone.id, &fqdn, ip, true, cfg.dns.ttl, retries)
-                            .await?;
+                    let created = create_retry(
+                        &client,
+                        &zone.id,
+                        &fqdn,
+                        "A",
+                        ip,
+                        true,
+                        cfg.dns.ttl,
+                        retries,
+                    )
+                    .await?;
                     applied.push(RecordSnapshot::from(&created));
                 }
             }
@@ -556,6 +612,489 @@ impl DnsService {
         })
     }
 
+    /// 读取某主机名下的全部记录（用于 SaaS 预检 / 快照）。
+    pub async fn list_record_snapshots(
+        &self,
+        token: Option<&str>,
+        zone_id: &str,
+        fqdn: &str,
+    ) -> AppResult<Vec<RecordSnapshot>> {
+        let client = self.client_with_token(token).await?;
+        let records = list_typed_records_retry(&client, zone_id, None, fqdn, 2).await?;
+        Ok(records.iter().map(RecordSnapshot::from).collect())
+    }
+
+    /// 确保一组记录精确等于目标值，供 SaaS 回退源 / 加速入口 / 访问域名使用。
+    ///
+    /// - A / AAAA：按顺序 patch、create、delete，结果与 `values` 完全一致；
+    /// - CNAME：只保留一条，并清理同名 A / AAAA（Cloudflare 不允许共存）；
+    /// - TXT：只确保目标值存在，不删除同名其他 TXT，避免破坏其他验证。
+    #[allow(dead_code)]
+    pub async fn ensure_records(
+        &self,
+        zone_id: &str,
+        fqdn: &str,
+        record_type: &str,
+        values: &[String],
+        proxied: bool,
+        ttl: u32,
+        allow_cf_ip_content: bool,
+        operator: &str,
+        trigger: &str,
+    ) -> AppResult<DnsUpdateResult> {
+        self.ensure_records_with_token(
+            None,
+            zone_id,
+            fqdn,
+            record_type,
+            values,
+            proxied,
+            ttl,
+            allow_cf_ip_content,
+            operator,
+            trigger,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn ensure_records_with_token(
+        &self,
+        token: Option<&str>,
+        zone_id: &str,
+        fqdn: &str,
+        record_type: &str,
+        values: &[String],
+        proxied: bool,
+        ttl: u32,
+        allow_cf_ip_content: bool,
+        operator: &str,
+        trigger: &str,
+    ) -> AppResult<DnsUpdateResult> {
+        let cfg = self.config.snapshot().await;
+        let record_type = record_type.trim().to_ascii_uppercase();
+        if !matches!(record_type.as_str(), "A" | "AAAA" | "CNAME" | "TXT") {
+            return Err(AppError::bad_request(format!(
+                "不支持的记录类型：{record_type}"
+            )));
+        }
+        let mut targets: Vec<String> = Vec::new();
+        for value in values {
+            let value = value.trim().to_string();
+            if value.is_empty() || targets.contains(&value) {
+                continue;
+            }
+            targets.push(value);
+        }
+        if targets.is_empty() {
+            return Err(AppError::bad_request("没有可写入的记录值"));
+        }
+        match record_type.as_str() {
+            "A" | "AAAA" => {
+                for value in &targets {
+                    let ip = value.parse::<std::net::IpAddr>().map_err(|_| {
+                        AppError::bad_request(format!("{record_type} 记录值不是合法 IP：{value}"))
+                    })?;
+                    if record_type == "A" && !ip.is_ipv4() {
+                        return Err(AppError::bad_request(format!("A 记录只接受 IPv4：{value}")));
+                    }
+                    if record_type == "AAAA" && !ip.is_ipv6() {
+                        return Err(AppError::bad_request(format!(
+                            "AAAA 记录只接受 IPv6：{value}"
+                        )));
+                    }
+                    if !allow_cf_ip_content && crate::speedtest::resolver::is_cloudflare_ip(&ip) {
+                        return Err(AppError::bad_request(format!(
+                            "检测到 Cloudflare 边缘 IP {value}：普通 A 记录不允许写入该地址，只有 SaaS 加速入口可显式允许"
+                        )));
+                    }
+                }
+            }
+            "CNAME" => {
+                if targets.len() != 1 {
+                    return Err(AppError::bad_request("CNAME 只能有一个目标"));
+                }
+                validate_cname_target(&targets[0])?;
+            }
+            _ => {}
+        }
+
+        let client = self.client_with_token(token).await?;
+        let retries = cfg.dns.retry_times.clamp(1, 5);
+        let existing_all = list_typed_records_retry(&client, zone_id, None, fqdn, retries).await?;
+        let before: Vec<RecordSnapshot> = existing_all.iter().map(RecordSnapshot::from).collect();
+        let same_type: Vec<CfRecord> = existing_all
+            .iter()
+            .filter(|record| record.record_type.eq_ignore_ascii_case(&record_type))
+            .cloned()
+            .collect();
+        let changed = if record_type == "TXT" {
+            targets
+                .iter()
+                .filter(|value| !same_type.iter().any(|record| &record.content == *value))
+                .count()
+        } else {
+            let before_values: Vec<String> = same_type.iter().map(|r| r.content.clone()).collect();
+            crate::common::utils::ip_diff_count(&before_values, &targets)
+        };
+
+        let mut applied: Vec<RecordSnapshot> = Vec::new();
+        let apply_result: AppResult<()> = async {
+            match record_type.as_str() {
+                "TXT" => {
+                    for value in &targets {
+                        if same_type.iter().any(|record| &record.content == value) {
+                            continue;
+                        }
+                        let created = create_typed_retry(
+                            &client,
+                            zone_id,
+                            &record_type,
+                            fqdn,
+                            value,
+                            false,
+                            300,
+                            retries,
+                        )
+                        .await?;
+                        applied.push(RecordSnapshot::from(&created));
+                    }
+                }
+                "CNAME" => {
+                    // CNAME 与同名其他类型不能共存；MX/TXT 等不自动删除，直接阻止。
+                    if let Some(conflict) = existing_all.iter().find(|record| {
+                        !matches!(
+                            record.record_type.to_ascii_uppercase().as_str(),
+                            "A" | "AAAA" | "CNAME"
+                        )
+                    }) {
+                        return Err(AppError::bad_request(format!(
+                            "{fqdn} 存在 {} 记录，CNAME 无法与其共存，请先手工处理",
+                            conflict.record_type
+                        )));
+                    }
+                    for record in existing_all.iter().filter(|record| {
+                        matches!(
+                            record.record_type.to_ascii_uppercase().as_str(),
+                            "A" | "AAAA"
+                        )
+                    }) {
+                        delete_retry(&client, zone_id, &record.id, retries).await?;
+                    }
+                    if let Some(first) = same_type.first() {
+                        if first.content == targets[0] && first.proxied == proxied {
+                            applied.push(RecordSnapshot::from(first));
+                        } else {
+                            let updated = patch_typed_retry(
+                                &client,
+                                zone_id,
+                                &first.id,
+                                &record_type,
+                                &targets[0],
+                                proxied,
+                                ttl,
+                                retries,
+                            )
+                            .await?;
+                            applied.push(RecordSnapshot::from(&updated));
+                        }
+                        for extra in same_type.iter().skip(1) {
+                            delete_retry(&client, zone_id, &extra.id, retries).await?;
+                        }
+                    } else {
+                        let created = create_typed_retry(
+                            &client,
+                            zone_id,
+                            &record_type,
+                            fqdn,
+                            &targets[0],
+                            proxied,
+                            ttl,
+                            retries,
+                        )
+                        .await?;
+                        applied.push(RecordSnapshot::from(&created));
+                    }
+                }
+                _ => {
+                    // A / AAAA 与 CNAME 不能共存：切换到 A 模式时先删除旧 CNAME，
+                    // 失败会由外层统一恢复快照。
+                    for record in existing_all
+                        .iter()
+                        .filter(|record| record.record_type.eq_ignore_ascii_case("CNAME"))
+                    {
+                        delete_retry(&client, zone_id, &record.id, retries).await?;
+                    }
+                    for (index, value) in targets.iter().enumerate() {
+                        if let Some(record) = same_type.get(index) {
+                            if record.content == *value && record.proxied == proxied {
+                                applied.push(RecordSnapshot::from(record));
+                            } else {
+                                let updated = patch_typed_retry(
+                                    &client,
+                                    zone_id,
+                                    &record.id,
+                                    &record_type,
+                                    value,
+                                    proxied,
+                                    ttl,
+                                    retries,
+                                )
+                                .await?;
+                                applied.push(RecordSnapshot::from(&updated));
+                            }
+                        } else {
+                            let created = create_typed_retry(
+                                &client,
+                                zone_id,
+                                &record_type,
+                                fqdn,
+                                value,
+                                proxied,
+                                ttl,
+                                retries,
+                            )
+                            .await?;
+                            applied.push(RecordSnapshot::from(&created));
+                        }
+                    }
+                    for extra in same_type.iter().skip(targets.len()) {
+                        delete_retry(&client, zone_id, &extra.id, retries).await?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        .await;
+
+        if let Err(err) = apply_result {
+            let _ = self
+                .restore_records_with_token(token, zone_id, fqdn, &before)
+                .await;
+            let message = format!("记录写入失败：{err}；已尝试恢复原记录");
+            self.logs.error("dns", format!("{fqdn} {message}"));
+            self.push_change(DnsChange {
+                id: format!("{}-{}", Utc::now().format("%Y%m%dT%H%M%S"), short_id()),
+                domain_id: fqdn.to_string(),
+                domain: fqdn.to_string(),
+                zone_id: zone_id.to_string(),
+                zone_name: zone_name_for(&cfg, zone_id),
+                record_name: record_name_for(fqdn),
+                fqdn: fqdn.to_string(),
+                before,
+                after: Vec::new(),
+                new_ips: targets.clone(),
+                operator: operator.to_string(),
+                trigger: trigger.to_string(),
+                status: "failed".to_string(),
+                message: message.clone(),
+                created_at: Utc::now(),
+                rolled_back: false,
+            })
+            .await;
+            return Err(AppError::upstream(message));
+        }
+
+        let after_records = list_typed_records_retry(&client, zone_id, None, fqdn, retries).await?;
+        let after: Vec<RecordSnapshot> = after_records.iter().map(RecordSnapshot::from).collect();
+        let verified = after_records
+            .iter()
+            .filter(|record| record.record_type.eq_ignore_ascii_case(&record_type))
+            .map(|record| {
+                (
+                    record.content.clone(),
+                    record.proxied,
+                    record.record_type.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let ok = if record_type == "TXT" {
+            targets
+                .iter()
+                .all(|value| verified.iter().any(|(content, _, _)| content == value))
+        } else {
+            targets.iter().all(|value| {
+                verified.iter().any(|(content, record_proxied, _)| {
+                    content == value && *record_proxied == proxied
+                })
+            })
+        };
+        if !ok {
+            let _ = self
+                .restore_records_with_token(token, zone_id, fqdn, &before)
+                .await;
+            let message = format!("{fqdn} 写入后回读校验未通过，已恢复原记录");
+            self.logs.error("dns", message.clone());
+            return Err(AppError::upstream(message));
+        }
+
+        let change_id = format!("{}-{}", Utc::now().format("%Y%m%dT%H%M%S"), short_id());
+        let display_values = if record_type == "TXT" {
+            "***（验证值已脱敏）".to_string()
+        } else {
+            targets.join(", ")
+        };
+        let message = format!(
+            "{} 记录已确保为 {} 条目标值（{}）",
+            record_type,
+            targets.len(),
+            if record_type == "TXT" {
+                "TXT ensure 语义".to_string()
+            } else {
+                format!("proxied={proxied}")
+            }
+        );
+        self.push_change(DnsChange {
+            id: change_id.clone(),
+            domain_id: fqdn.to_string(),
+            domain: fqdn.to_string(),
+            zone_id: zone_id.to_string(),
+            zone_name: zone_name_for(&cfg, zone_id),
+            record_name: record_name_for(fqdn),
+            fqdn: fqdn.to_string(),
+            before,
+            after,
+            new_ips: targets.clone(),
+            operator: operator.to_string(),
+            trigger: trigger.to_string(),
+            status: "success".to_string(),
+            message: message.clone(),
+            created_at: Utc::now(),
+            rolled_back: false,
+        })
+        .await;
+        self.logs.info(
+            "dns",
+            format!(
+                "{operator} 写入 {fqdn} {} 记录：{}（{trigger}）",
+                record_type, display_values
+            ),
+        );
+        Ok(DnsUpdateResult {
+            change_id,
+            domain: fqdn.to_string(),
+            fqdn: fqdn.to_string(),
+            ips: targets,
+            changed,
+            secondary_checked: false,
+            message,
+        })
+    }
+
+    /// 将某主机名恢复为快照状态：存在的记录改回原值，缺失的重新创建，多余记录删除。
+    pub async fn restore_records(
+        &self,
+        token: Option<&str>,
+        zone_id: &str,
+        fqdn: &str,
+        snapshots: &[RecordSnapshot],
+    ) -> AppResult<()> {
+        self.restore_records_with_token(token, zone_id, fqdn, snapshots)
+            .await
+    }
+
+    async fn restore_records_with_token(
+        &self,
+        token: Option<&str>,
+        zone_id: &str,
+        fqdn: &str,
+        snapshots: &[RecordSnapshot],
+    ) -> AppResult<()> {
+        let client = self.client_with_token(token).await?;
+        let current = list_typed_records_retry(&client, zone_id, None, fqdn, 2).await?;
+        let mut keep: HashSet<String> = HashSet::new();
+        for snapshot in snapshots {
+            let record_type = snapshot.kind().to_ascii_uppercase();
+            if let Some(record) = current.iter().find(|record| {
+                record.id == snapshot.id
+                    || (record.record_type.eq_ignore_ascii_case(&record_type)
+                        && record.content == snapshot.content)
+            }) {
+                keep.insert(record.id.clone());
+            }
+        }
+
+        // 先删除快照外的记录，再恢复目标记录。否则 CNAME 与 A/AAAA/TXT
+        // 并存时，Cloudflare 会拒绝创建目标 CNAME，旧实现会静默留下半恢复状态。
+        for record in &current {
+            let kind = record.record_type.to_ascii_uppercase();
+            if matches!(kind.as_str(), "A" | "AAAA" | "CNAME" | "TXT") && !keep.contains(&record.id)
+            {
+                if let Err(err) = delete_retry(&client, zone_id, &record.id, 2).await {
+                    if !err.to_string().contains("HTTP 404") {
+                        return Err(AppError::upstream(format!(
+                            "恢复 {fqdn} 时删除多余 {} 记录失败：{err}",
+                            record.record_type
+                        )));
+                    }
+                }
+            }
+        }
+
+        let mut live: Vec<CfRecord> = current
+            .into_iter()
+            .filter(|record| keep.contains(&record.id))
+            .collect();
+        for snapshot in snapshots {
+            let record_type = snapshot.kind().to_ascii_uppercase();
+            let existing_index = live.iter().position(|record| {
+                record.id == snapshot.id
+                    || (record.record_type.eq_ignore_ascii_case(&record_type)
+                        && record.content == snapshot.content)
+            });
+            if let Some(index) = existing_index {
+                let record = &live[index];
+                let needs_patch = record.content != snapshot.content
+                    || (record_type != "TXT" && record.proxied != snapshot.proxied);
+                if needs_patch {
+                    let updated = patch_typed_retry(
+                        &client,
+                        zone_id,
+                        &record.id,
+                        &record_type,
+                        &snapshot.content,
+                        snapshot.proxied,
+                        snapshot.ttl,
+                        2,
+                    )
+                    .await?;
+                    live[index] = updated;
+                }
+            } else {
+                let created = create_typed_retry(
+                    &client,
+                    zone_id,
+                    &record_type,
+                    fqdn,
+                    &snapshot.content,
+                    snapshot.proxied,
+                    snapshot.ttl,
+                    2,
+                )
+                .await?;
+                live.push(created);
+            }
+        }
+
+        // 回读确认目标记录确实存在，避免把“API 报错但被忽略”当成回滚成功。
+        let final_records = list_typed_records_retry(&client, zone_id, None, fqdn, 2).await?;
+        for snapshot in snapshots {
+            let record_type = snapshot.kind().to_ascii_uppercase();
+            let found = final_records.iter().any(|record| {
+                record.record_type.eq_ignore_ascii_case(&record_type)
+                    && record.content == snapshot.content
+                    && (record_type == "TXT" || record.proxied == snapshot.proxied)
+            });
+            if !found {
+                return Err(AppError::upstream(format!(
+                    "恢复 {fqdn} 后回读缺少 {} 记录 {}",
+                    record_type, snapshot.content
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub async fn history(&self, limit: usize) -> Vec<DnsChange> {
         self.changes
             .read()
@@ -602,7 +1141,8 @@ impl DnsService {
         let cfg = self.config.snapshot().await;
         let client = self.client().await?;
         let retries = cfg.dns.retry_times.clamp(1, 5);
-        let current = list_records_retry(&client, &change.zone_id, &change.fqdn, retries).await?;
+        let current =
+            list_typed_records_retry(&client, &change.zone_id, None, &change.fqdn, retries).await?;
         let current_snapshots: Vec<RecordSnapshot> =
             current.iter().map(RecordSnapshot::from).collect();
 
@@ -612,8 +1152,9 @@ impl DnsService {
                     &client,
                     &change.zone_id,
                     &before.id,
+                    before.kind(),
                     &before.content,
-                    true,
+                    before.proxied,
                     before.ttl,
                     retries,
                 )
@@ -623,8 +1164,9 @@ impl DnsService {
                     &client,
                     &change.zone_id,
                     &change.fqdn,
+                    before.kind(),
                     &before.content,
-                    true,
+                    before.proxied,
                     before.ttl,
                     retries,
                 )
@@ -639,22 +1181,27 @@ impl DnsService {
             }
         }
 
-        let restored = list_records_retry(&client, &change.zone_id, &change.fqdn, retries).await?;
+        let restored =
+            list_typed_records_retry(&client, &change.zone_id, None, &change.fqdn, retries).await?;
         let after: Vec<RecordSnapshot> = restored.iter().map(RecordSnapshot::from).collect();
         let expected: Vec<String> = change.before.iter().map(|r| r.content.clone()).collect();
-        let validation = validator::verify_records(
-            &client,
-            &self.http,
-            &change.zone_id,
-            &change.fqdn,
-            &expected,
-        )
-        .await?;
-        if !validation.ok {
-            return Err(AppError::upstream(format!(
-                "回滚后校验未通过：{}",
-                validation.message
-            )));
+        if change.before.iter().all(|record| record.kind() == "A")
+            && change.after.iter().all(|record| record.kind() == "A")
+        {
+            let validation = validator::verify_records(
+                &client,
+                &self.http,
+                &change.zone_id,
+                &change.fqdn,
+                &expected,
+            )
+            .await?;
+            if !validation.ok {
+                return Err(AppError::upstream(format!(
+                    "回滚后校验未通过：{}",
+                    validation.message
+                )));
+            }
         }
 
         {
@@ -699,6 +1246,120 @@ impl DnsService {
     }
 }
 
+async fn list_typed_records_retry(
+    client: &CfClient,
+    zone_id: &str,
+    record_type: Option<&str>,
+    fqdn: &str,
+    retries: u32,
+) -> AppResult<Vec<CfRecord>> {
+    let mut last = None;
+    for attempt in 0..retries.max(1) {
+        match client.list_records(zone_id, record_type, Some(fqdn)).await {
+            Ok(records) => return Ok(records),
+            Err(err) => {
+                last = Some(err);
+                tokio::time::sleep(Duration::from_millis(400 * (attempt as u64 + 1))).await;
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| AppError::upstream("Cloudflare 记录查询失败")))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn create_typed_retry(
+    client: &CfClient,
+    zone_id: &str,
+    record_type: &str,
+    fqdn: &str,
+    content: &str,
+    proxied: bool,
+    ttl: u32,
+    retries: u32,
+) -> AppResult<CfRecord> {
+    let mut last = None;
+    for attempt in 0..retries.max(1) {
+        match client
+            .create_record(
+                zone_id,
+                record_type,
+                fqdn,
+                content,
+                proxied,
+                ttl,
+                Some("managed by flux_tunnel"),
+            )
+            .await
+        {
+            Ok(record) => return Ok(record),
+            Err(err) => {
+                last = Some(err);
+                tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1))).await;
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| AppError::upstream("Cloudflare 记录创建失败")))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn patch_typed_retry(
+    client: &CfClient,
+    zone_id: &str,
+    record_id: &str,
+    record_type: &str,
+    content: &str,
+    proxied: bool,
+    ttl: u32,
+    retries: u32,
+) -> AppResult<CfRecord> {
+    let mut last = None;
+    for attempt in 0..retries.max(1) {
+        match client
+            .patch_record(zone_id, record_id, record_type, content, proxied, ttl)
+            .await
+        {
+            Ok(record) => return Ok(record),
+            Err(err) => {
+                last = Some(err);
+                tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1))).await;
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| AppError::upstream("Cloudflare 记录更新失败")))
+}
+
+fn validate_cname_target(value: &str) -> AppResult<()> {
+    let target = value.trim().trim_end_matches('.');
+    if target.is_empty()
+        || target.len() > 253
+        || !target.contains('.')
+        || target.contains('*')
+        || target
+            .chars()
+            .any(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '.'))
+        || target.starts_with('-')
+        || target.ends_with('-')
+    {
+        return Err(AppError::bad_request(format!(
+            "CNAME 目标不是合法域名：{value}"
+        )));
+    }
+    Ok(())
+}
+
+fn zone_name_for(cfg: &AppConfig, zone_id: &str) -> String {
+    cfg.cloudflare
+        .zones
+        .iter()
+        .find(|zone| zone.id == zone_id)
+        .map(|zone| zone.name.clone())
+        .unwrap_or_default()
+}
+
+fn record_name_for(fqdn: &str) -> String {
+    fqdn.split('.').next().unwrap_or(fqdn).to_string()
+}
+
 async fn list_records_retry(
     client: &CfClient,
     zone_id: &str,
@@ -722,6 +1383,7 @@ async fn patch_retry(
     client: &CfClient,
     zone_id: &str,
     record_id: &str,
+    record_type: &str,
     ip: &str,
     proxied: bool,
     ttl: u32,
@@ -730,7 +1392,7 @@ async fn patch_retry(
     let mut last = None;
     for attempt in 0..retries.max(1) {
         match client
-            .patch_a_record(zone_id, record_id, ip, proxied, ttl)
+            .patch_record(zone_id, record_id, record_type, ip, proxied, ttl)
             .await
         {
             Ok(record) => return Ok(record),
@@ -747,6 +1409,7 @@ async fn create_retry(
     client: &CfClient,
     zone_id: &str,
     fqdn: &str,
+    record_type: &str,
     ip: &str,
     proxied: bool,
     ttl: u32,
@@ -755,7 +1418,7 @@ async fn create_retry(
     let mut last = None;
     for attempt in 0..retries.max(1) {
         match client
-            .create_a_record(zone_id, fqdn, ip, proxied, ttl)
+            .create_record(zone_id, record_type, fqdn, ip, proxied, ttl, None)
             .await
         {
             Ok(record) => return Ok(record),
@@ -807,14 +1470,25 @@ async fn restore_snapshot(
                 client,
                 zone_id,
                 &record.id,
+                record.kind(),
                 &record.content,
-                true,
+                record.proxied,
                 record.ttl,
                 2,
             )
             .await;
         } else {
-            let _ = create_retry(client, zone_id, fqdn, &record.content, true, record.ttl, 2).await;
+            let _ = create_retry(
+                client,
+                zone_id,
+                fqdn,
+                record.kind(),
+                &record.content,
+                record.proxied,
+                record.ttl,
+                2,
+            )
+            .await;
         }
     }
     for record in applied {

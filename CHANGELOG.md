@@ -2,6 +2,41 @@
 
 本项目遵循语义化版本。日期使用本地时区。
 
+## [1.2.0] - 2026-12-07
+
+### 新增
+
+- 新增后台驻留：交互式启动默认派生脱离终端的后台进程，关闭控制台窗口后 Web 服务继续运行；`--foreground` 可强制前台运行。
+- 新增「系统设置 → 后台运行与开机自启」：后台运行、开机自启、启动后打开浏览器三个开关；Windows 使用 HKCU Run + 隐藏 VBS 启动器，Linux 使用 systemd user unit（失败回退 XDG autostart），macOS 使用 LaunchAgent。
+- 新增首次登录初始化向导：依次设置管理员用户名/密码、Cloudflare Tunnel Token、Cloudflare 账号 API Token；向导内直接给出 Cloudflare 获取入口、权限清单和最小权限建议。
+- 初始化接口完成后一次性加密保存凭证、同步 Zone 并注销旧会话；初始化完成前，除会话查询、退出和 setup 接口外的业务 API 全部返回 403。
+- 新增 `/api/setup/status`、`/api/setup/complete`、`/api/system/runtime` 接口；配置新增 `runtime` 段和 `auth.onboarding_completed` 标记，旧配置自动迁移。
+
+### 变更
+
+- 配置版本提升至 `1.2.0`，界面版本号同步为 `v1.2.0`。
+- Docker、systemd、fnOS 生命周期脚本显式设置 `CFT_SERVICE=1`，由外部服务管理器托管，避免后台派生导致容器/服务被判定退出。
+- 首次启动若生成了一次性初始密码，会保持前台运行以便用户查看；完成初始化后的后续启动默认后台驻留。
+- GitHub Actions Release 矩阵继续覆盖 Linux amd64/arm64、macOS amd64/arm64、Windows amd64 与 fnOS x86/arm；本版本用于实际触发多平台流水线。
+
+## [1.1.0] - 2026-12-07
+
+### 新增
+
+- 新增「SaaS 加速」页面与四步一键配置向导：选择 Tunnel / Zone、生成回退源与加速入口、预检并生成计划、执行与实时进度。
+- 新增 Cloudflare for SaaS 后端：Fallback Origin、Custom Hostname、TXT / DCV Delegation 验证记录自动补写、证书激活轮询、两阶段切流与端到端五项验证。
+- 新增优选入口刷新：CNAME 优选域名与 A 记录优选 IP 两种模式，支持测速源域名、Cron 定时刷新、连续失败自动回退。
+- 新增 SaaS 审计与回滚：每次配置/刷新保留 DNS、Tunnel ingress、Custom Hostname 快照，可按变更回滚；诊断 JSON 自动脱敏 Token 与 TXT 验证值。
+- 新增 Guardian SaaS 守护：DNS / Custom Hostname / Tunnel 轻量巡检，失败告警、连续失败自动回退、恢复通知。
+- 新增 13 个 `/api/saas/*` 接口，全部位于登录保护路由下。
+
+### 变更
+
+- 配置版本提升至 `1.1.0`，新增 `saas` 配置段；旧配置自动补齐默认值，现有内网穿透、测速与 DNS 更新功能保持独立。
+- DNS 记录更新层支持 A / AAAA / CNAME / TXT 通用 ensure 语义与记录级回滚；普通 A 记录仍拒绝 Cloudflare 边缘 IP，仅 SaaS 加速入口显式放行。
+- 仪表盘新增 SaaS 摘要卡片；系统设置告警事件新增 SaaS 配置/验证/刷新/回滚/恢复事件。
+- 界面版本号统一为 `v1.1.0`。
+
 ## [1.0.2] - 2026-12-06
 
 ### 新增

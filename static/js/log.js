@@ -12,10 +12,11 @@
     { key: 'speedtest', label: '测速' },
     { key: 'dns', label: 'DNS' },
     { key: 'tunnel', label: '隧道' },
+    { key: 'saas', label: 'SaaS' },
     { key: 'system', label: '系统' }
   ];
 
-  const CATEGORY_LABEL = { speedtest: '测速', dns: 'DNS', tunnel: '隧道', system: '系统' };
+  const CATEGORY_LABEL = { speedtest: '测速', dns: 'DNS', tunnel: '隧道', saas: 'SaaS', system: '系统' };
 
   function levelTag(level) {
     const value = String(level || 'info').toLowerCase();
@@ -50,7 +51,7 @@
         '<div class="page" id="logs-page">' +
           '<div class="page-header">' +
             '<div><div class="page-title-row"><h1 class="page-title">日志中心</h1><span class="topcoat-badge topcoat-badge--muted" id="logs-total">—</span></div>' +
-            '<div class="page-subtitle">测速、DNS、隧道与系统事件统一检索，内存保留最近 3000 条并同步写入文件</div></div>' +
+            '<div class="page-subtitle">测速、DNS、隧道、SaaS 与系统事件统一检索，内存保留最近 3000 条并同步写入文件</div></div>' +
             '<div class="page-actions">' +
               '<button class="topcoat-button topcoat-button--sm" data-act="refresh" type="button">' + CFT.icon('refresh') + '刷新</button>' +
               '<button class="topcoat-button topcoat-button--sm" data-act="export" type="button">' + CFT.icon('download') + '导出日志</button>' +

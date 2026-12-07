@@ -27,6 +27,7 @@ ENV CFT_DATA_DIR=/app/data \
     CFT_STATIC_DIR=/app/static \
     CFT_LISTEN=0.0.0.0 \
     CFT_PORT=8710 \
+    CFT_SERVICE=1 \
     TZ=Asia/Shanghai
 
 USER cft

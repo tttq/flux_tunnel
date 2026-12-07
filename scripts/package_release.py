@@ -72,8 +72,10 @@ def build_stage(repo_root: Path, stage: Path, args: argparse.Namespace) -> None:
         "解压后直接运行 flux_tunnel（Windows 为 flux_tunnel.exe）。\n"
         "安装包已内置 cloudflared，首次启动无需联网下载；\n"
         "程序会在设置页/隧道页提示 cloudflared 版本更新。\n"
-        "首次运行会在当前目录创建 data/，并在日志中打印初始管理员密码；\n"
-        "也可以设置 CFT_ADMIN_PASSWORD 指定首次启动密码。\n"
+        "首次运行会在当前目录创建 data/，并在控制台打印初始管理员密码；\n"
+        "首次登录会进入初始化向导，设置正式账号、Tunnel Token 与 API Token。\n"
+        "完成初始化后的后续启动默认后台运行，可在系统设置中开启开机自启。\n"
+        "需要前台调试时使用 flux_tunnel --foreground。\n"
         "详细部署、反向代理与环境变量说明见 DEPLOYMENT.md。\n",
         encoding="utf-8",
     )

@@ -134,6 +134,16 @@ pub async fn auth_middleware(
         return AppError::unauthorized("登录状态已失效，请重新登录").into_response();
     };
 
+    // 首次登录必须完成初始化引导；除会话查询、退出与 setup 接口外，
+    // 完成前不允许调用业务 API，避免绕过前端向导。
+    let path = req.uri().path().to_string();
+    let setup_api = path.contains("/setup/");
+    let auth_meta = path.ends_with("/auth/session") || path.ends_with("/auth/logout");
+    let onboarding_completed = state.config.snapshot().await.auth.onboarding_completed;
+    if !onboarding_completed && !setup_api && !auth_meta {
+        return AppError::forbidden("请先完成首次初始化引导").into_response();
+    }
+
     req.extensions_mut().insert(CurrentUser {
         username: session.username,
         token: session.token,

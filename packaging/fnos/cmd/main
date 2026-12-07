@@ -59,6 +59,7 @@ start_process() {
     export CFT_STATIC_DIR="${APP_HOME}/static"
     export CFT_LISTEN="${CFT_LISTEN:-0.0.0.0}"
     export CFT_PORT="${TRIM_SERVICE_PORT:-8710}"
+export CFT_SERVICE=1
     if [ -x "${APP_HOME}/cloudflared" ]; then
         export CFT_CLOUDFLARED_PATH="${APP_HOME}/cloudflared"
     fi

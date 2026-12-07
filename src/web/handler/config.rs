@@ -41,6 +41,7 @@ pub async fn get_config(State(state): State<Arc<AppState>>) -> AppResult<impl In
             "speedtest_next": snapshot.speedtest_next,
             "dns_next": snapshot.dns_next,
             "tunnel_next": snapshot.tunnel_next,
+            "saas_next": snapshot.saas_next,
         });
     }
     Ok(ok(view))

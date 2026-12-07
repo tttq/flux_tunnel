@@ -59,6 +59,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/auth/login", post(handler::auth::login));
 
     let api_protected = Router::<Arc<AppState>>::new()
+        .route("/setup/status", get(handler::setup::status))
+        .route("/setup/complete", post(handler::setup::complete))
         .route("/auth/logout", post(handler::auth::logout))
         .route("/auth/session", get(handler::auth::session_info))
         .route("/auth/password", post(handler::auth::change_password))
@@ -125,6 +127,21 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/tunnel/ops", get(handler::tunnel::ops))
         .route("/tunnel/install", post(handler::tunnel::install))
         .route("/tunnel/binary", get(handler::tunnel::binary_info))
+        .route("/saas/status", get(handler::saas::status))
+        .route(
+            "/saas/config",
+            get(handler::saas::get_config).post(handler::saas::save_config),
+        )
+        .route("/saas/preflight", post(handler::saas::preflight))
+        .route("/saas/plan", post(handler::saas::plan))
+        .route("/saas/apply", post(handler::saas::apply))
+        .route("/saas/jobs/{id}", get(handler::saas::job))
+        .route("/saas/jobs/{id}/cancel", post(handler::saas::cancel))
+        .route("/saas/verify", post(handler::saas::verify))
+        .route("/saas/refresh", post(handler::saas::refresh))
+        .route("/saas/rollback", post(handler::saas::rollback))
+        .route("/saas/history", get(handler::saas::history))
+        .route("/saas/diagnostics", get(handler::saas::diagnostics))
         .route("/logs/list", get(handler::log::list))
         .route("/logs/export", get(handler::log::export))
         .route(
@@ -135,6 +152,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/config/restore", post(handler::config::restore))
         .route("/config/reset", post(handler::config::reset))
         .route("/config/paths", get(handler::config::data_paths))
+        .route(
+            "/system/runtime",
+            get(handler::system::status).post(handler::system::update),
+        )
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth_middleware,

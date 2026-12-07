@@ -1,8 +1,12 @@
 //! CF 隧道加速一体化工具 - 程序入口。
 
+#![recursion_limit = "512"]
+
 mod cloudflare_dns;
 mod common;
 mod config;
+mod runtime;
+mod saas;
 mod scheduler;
 mod speedtest;
 mod tunnel;
@@ -20,6 +24,8 @@ use tokio::net::TcpListener;
 use crate::cloudflare_dns::DnsService;
 use crate::common::log::{init_tracing, LogStore};
 use crate::config::ConfigManager;
+use crate::runtime::RuntimeService;
+use crate::saas::SaasService;
 use crate::scheduler::alert::AlertDispatcher;
 use crate::scheduler::guardian::Guardian;
 use crate::scheduler::ScheduleSnapshot;
@@ -64,13 +70,15 @@ fn print_banner(password: &str, username: &str, port: u16) {
     println!("  管理员账号 : {username}");
     println!("  初始密码   : {password}");
     println!("  控制台地址 : http://127.0.0.1:{port}");
-    println!("  请登录后立即在「系统设置」中修改密码");
+    println!("  请登录后按首次初始化向导设置正式账号、Tunnel Token 与 API Token");
+    println!("  首次启动保持前台以便查看初始密码；完成初始化后再次启动将默认后台驻留");
     println!("============================================================");
     println!();
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let launch = runtime::apply_cli_env();
     let data_dir = resolve_data_dir();
     std::fs::create_dir_all(&data_dir)?;
     let _log_guard = init_tracing(&data_dir.join("logs"), "info")?;
@@ -81,11 +89,48 @@ async fn main() -> anyhow::Result<()> {
         data_dir.display()
     );
 
-    let (config, generated_password) = ConfigManager::init(data_dir).await?;
+    let (config, generated_password) = ConfigManager::init(data_dir.clone()).await?;
     let cfg = config.snapshot().await;
     if let Some(password) = generated_password.as_deref() {
         print_banner(password, &cfg.auth.username, cfg.server.port);
-        tracing::warn!("首次启动已生成管理员密码，请查看终端输出并尽快修改");
+        tracing::warn!("首次启动已生成管理员密码，请查看终端输出并完成初始化向导");
+    }
+
+    // 默认后台驻留：交互式启动时派生独立进程，关闭终端/窗口后服务继续运行。
+    // Docker、systemd、fnOS 包通过 CFT_SERVICE=1 跳过派生，由外部管理器托管。
+    // 初始化完成前保持前台，确保首次密码与初始化入口可见；完成后的后续启动再后台化。
+    if cfg.auth.onboarding_completed && runtime::should_detach(&cfg, &launch) {
+        let static_dir = resolve_static_dir();
+        match runtime::spawn_background(&data_dir, &static_dir, cfg.server.port) {
+            Ok(pid) => {
+                tracing::info!("已派生后台进程 PID {pid}，等待 Web 端口就绪");
+                if runtime::wait_until_ready(cfg.server.port, 80).await {
+                    if !launch.no_browser && cfg.runtime.open_browser {
+                        runtime::open_browser(cfg.server.port);
+                    }
+                    println!();
+                    println!("CF 隧道加速工具已在后台运行（PID {pid}）");
+                    println!("控制台地址 : http://127.0.0.1:{}", cfg.server.port);
+                    println!(
+                        "日志文件   : {}",
+                        data_dir.join("logs/background.out.log").display()
+                    );
+                    println!("关闭此窗口不会停止服务；如需前台运行请加 --foreground 参数。");
+                    println!();
+                } else {
+                    eprintln!(
+                        "后台进程已启动，但等待 Web 端口 {} 就绪超时，请查看 {}",
+                        cfg.server.port,
+                        data_dir.join("logs/background.err.log").display()
+                    );
+                }
+                return Ok(());
+            }
+            Err(err) => {
+                eprintln!("后台运行启动失败：{err}；将回退为前台运行");
+                tracing::warn!("后台运行启动失败，回退前台：{err}");
+            }
+        }
     }
 
     let logs = Arc::new(LogStore::new(3000));
@@ -98,6 +143,15 @@ async fn main() -> anyhow::Result<()> {
     let dns = DnsService::new(config.clone(), logs.clone()).await;
     let tunnel = TunnelManager::new(config.clone(), logs.clone()).await;
     let alerts = AlertDispatcher::new(config.clone(), logs.clone());
+    let saas = SaasService::new(
+        config.clone(),
+        logs.clone(),
+        dns.clone(),
+        speedtest.clone(),
+        tunnel.clone(),
+        alerts.clone(),
+    )
+    .await;
     let guardian = Guardian::new(
         config.clone(),
         speedtest.clone(),
@@ -105,8 +159,15 @@ async fn main() -> anyhow::Result<()> {
         tunnel.clone(),
         logs.clone(),
         alerts.clone(),
+        saas.clone(),
     );
 
+    let static_dir = resolve_static_dir();
+    let runtime_service = Arc::new(RuntimeService::new(
+        config.clone(),
+        data_dir.clone(),
+        static_dir.clone(),
+    ));
     let state = Arc::new(AppState {
         config: config.clone(),
         logs: logs.clone(),
@@ -114,11 +175,13 @@ async fn main() -> anyhow::Result<()> {
         dns: dns.clone(),
         tunnel: tunnel.clone(),
         alerts: alerts.clone(),
+        saas: saas.clone(),
+        runtime: runtime_service,
         sessions: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
         login_guard: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         schedule: Arc::new(std::sync::Mutex::new(ScheduleSnapshot::default())),
         started_at: Utc::now(),
-        static_dir: resolve_static_dir(),
+        static_dir,
     });
 
     // 定时测速 / DNS 更新调度。
@@ -168,6 +231,7 @@ async fn main() -> anyhow::Result<()> {
         format!("{}:{}", cfg.server.listen, cfg.server.port).parse()?
     };
     let listener = TcpListener::bind(addr).await?;
+    runtime::write_pid(&data_dir)?;
     logs.info(
         "system",
         format!(
@@ -180,7 +244,7 @@ async fn main() -> anyhow::Result<()> {
 
     let app = web::build_router(state);
     let shutdown_tunnel = tunnel.clone();
-    axum::serve(
+    let serve_result = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
@@ -189,7 +253,9 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!("收到退出信号，正在停止隧道进程");
         shutdown_tunnel.stop().await;
     })
-    .await?;
+    .await;
+    runtime::remove_pid(&data_dir);
+    serve_result?;
 
     Ok(())
 }

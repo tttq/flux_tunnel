@@ -1,6 +1,6 @@
 # CF 隧道加速工具 · 部署说明
 
-面向 `flux_tunnel` v1.0.2。程序为单二进制 + `static/` 静态资源目录；运行后首次启动会自动创建数据目录、生成配置文件与随机管理员密码。GitHub Release 同时提供 Linux / macOS / Windows 压缩包和飞牛 fnOS FPK 安装包，压缩包与 FPK 均内置对应平台的 cloudflared。项目技术名与发行包名为 `flux_tunnel`，界面显示名仍为「CF 隧道加速工具」。
+面向 `flux_tunnel` v1.2.0。程序为单二进制 + `static/` 静态资源目录；运行后首次启动会自动创建数据目录、生成配置文件与随机管理员密码。GitHub Release 同时提供 Linux / macOS / Windows 压缩包和飞牛 fnOS FPK 安装包，压缩包与 FPK 均内置对应平台的 cloudflared。项目技术名与发行包名为 `flux_tunnel`，界面显示名仍为「CF 隧道加速工具」。
 
 ## 1. 环境要求
 
@@ -43,7 +43,7 @@ docker compose up -d --build
 ## 3. Docker 直接运行
 
 ```bash
-docker build -t flux_tunnel:1.0.2 .
+docker build -t flux_tunnel:1.2.0 .
 docker run -d \
   --name flux_tunnel \
   --restart unless-stopped \
@@ -51,7 +51,7 @@ docker run -d \
   -v "$PWD/data:/app/data" \
   -e CFT_ADMIN_PASSWORD='请替换为强密码' \
   -e CFT_WHITELIST='192.168.1.0/24' \
-  flux_tunnel:1.0.2
+  flux_tunnel:1.2.0
 ```
 
 ## 4. 二进制部署
@@ -74,6 +74,22 @@ sudo -u cft env \
   CFT_PORT=8710 \
   /opt/flux_tunnel/flux_tunnel
 ```
+
+### 后台运行与开机自启
+
+v1.2.0 起，完成初始化后的交互式启动默认进入后台：父进程派生独立服务进程、打印控制台地址后退出，关闭终端窗口不会停止服务。控制台「系统设置 → 后台运行与开机自启」提供三个开关：
+
+- **后台运行**：控制下次启动是否派生后台进程。首次启动因为要显示一次性初始密码，会保持前台；完成初始化并重新启动后默认后台。
+- **开机自启**：Windows 写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 并生成隐藏 VBS 启动器；Linux 优先写入 `~/.config/systemd/user/flux-tunnel.service`，不可用时回退 `~/.config/autostart/flux-tunnel.desktop`；macOS 写入 `~/Library/LaunchAgents/com.fluxtunnel.agent.plist`。
+- **启动后打开浏览器**：仅交互式启动派生后台进程时生效，自动打开 `http://127.0.0.1:<端口>`。
+
+需要临时前台调试时使用：
+
+```bash
+./flux_tunnel --foreground
+```
+
+Docker、systemd 与 fnOS 包通过 `CFT_SERVICE=1` 跳过派生，始终由外部服务管理器托管；这些环境的开机自启请在 Docker restart policy、systemd 或 fnOS 应用中心配置。后台日志写入 `data/logs/background.out.log` 与 `background.err.log`。
 
 ### systemd
 
@@ -102,6 +118,9 @@ CFT_WHITELIST=192.168.1.0/24
 | `CFT_USERNAME` | 管理员用户名 | `admin` |
 | `CFT_WHITELIST` | 逗号分隔的 CIDR 白名单 | 空（仅回环/局域网） |
 | `CFT_ADMIN_PASSWORD` | 首次启动管理员密码 | 随机生成并打印 |
+| `CFT_SERVICE` | 设为 `1` 时视为外部服务托管，禁止自动派生后台进程 | 未设置 |
+| `CFT_FOREGROUND` | 设为 `1` 时强制前台运行（等价 `--foreground`） | 未设置 |
+| `CFT_NO_BROWSER` | 设为 `1` 时后台启动不打开浏览器 | 未设置 |
 | `CFT_FRAME_ANCESTORS` | iframe 允许的祖先 CSP source list；留空时按请求 Host 自动允许同主机任意端口 | `'self' + 当前 Host` |
 | `CFT_CLOUDFLARED_MIRROR` | cloudflared 下载镜像前缀 | 官方 GitHub Releases |
 | `CFT_CLOUDFLARED_PATH` | 强制指定 cloudflared 二进制路径 | 未设置（按内置/托管/系统顺序） |
@@ -112,8 +131,12 @@ CFT_WHITELIST=192.168.1.0/24
 
 ## 6. 首次使用流程
 
-1. 打开控制台并登录，立即在「系统设置 → 账号安全」修改密码。
-2. 在「DNS 更新」粘贴 Cloudflare API Token（权限：`Zone:Read` + `DNS:Edit`；如需读取隧道名称和配置，再勾选 `Cloudflare Tunnel:Read`），保存并同步 Zone。
+1. 打开控制台，使用服务端控制台/容器日志中的初始密码登录。首次登录会强制进入初始化向导：
+   - 设置正式管理员用户名与密码（至少 8 位，含字母和数字）。
+   - 粘贴 Cloudflare Tunnel Token：Zero Trust → Networks → Tunnels → 选择隧道 → Configure → 安装命令中 `--token` 后的值，形如 `eyJ...`。
+   - 粘贴 Cloudflare 账号 API Token：My Profile → API Tokens → Create Custom Token。最小权限为 `Account → Cloudflare Tunnel → Read`、`Zone → Zone → Read`、`Zone → DNS → Edit`；使用 Cloudflare for SaaS 时再增加 `Zone → SSL and Certificates → Edit`。不要使用 Global API Key。
+   - 完成后旧会话失效，请用新的管理员账号重新登录；Token 均以 AES-256-GCM 密文保存，Zone 会自动同步。
+2. 后续可在「DNS 更新」更换 API Token，在「内网穿透」更换 Tunnel Token；在「系统设置 → 后台运行与开机自启」按需开启后台驻留。
 3. 在「域名测速」添加域名，执行一次测速；单域名可单独设置 A 记录数量，或选择其它域名的测速结果作为更新源。
 4. 在「DNS 更新」更新解析；如需强制代理/二次校验会给出提示。
 5. 在「内网穿透 → Cloudflare 凭证」同时粘贴 Tunnel Token（连接凭证）、Account ID（账号标识）与账号 API Token（管理凭证，至少 `Cloudflare Tunnel:Read`），保存后启动隧道。账号 API Token 与 DNS 更新共用同一份凭证。保存完成后在页面顶部点击「同步隧道」，即可看到账号下的隧道名称、状态、连接数；选择任一隧道可查看 Public Hostname / ingress 应用路由。「使用此隧道」会自动读取并保存 Tunnel Token，读取 Token 需要额外具备 `Cloudflare Tunnel:Write`；只有只读权限时请到 Cloudflare 手动复制 Token 后粘贴。
@@ -222,13 +245,13 @@ FPK 默认生成未签名包，适合手动安装和本地调试；提交飞牛�
 python3 scripts/package_release.py \
   --binary target/release/flux_tunnel \
   --cloudflared vendor/cloudflared-linux-amd64 \
-  --platform linux --arch amd64 --version 1.0.2 --output-dir dist
+  --platform linux --arch amd64 --version 1.2.0 --output-dir dist
 
 # fnOS FPK（需要 fnpack 1.3.4+）
 python3 scripts/build_fnos_fpk.py \
   --binary target/release/flux_tunnel \
   --cloudflared vendor/cloudflared-linux-amd64 \
-  --arch x86 --version 1.0.2 \
+  --arch x86 --version 1.2.0 \
   --fnpack /usr/local/bin/fnpack --output-dir dist
 ```
 

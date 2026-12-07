@@ -1,9 +1,9 @@
 [package]
 name = "flux_tunnel"
-version = "1.0.2"
+version = "1.2.0"
 edition = "2021"
 rust-version = "1.82"
-description = "Cloudflare Tunnel 加速一体化工具：按域名定向测速优选、公网 DNS 自动更新、内置 cloudflared 全生命周期管控"
+description = "Cloudflare Tunnel 加速一体化工具：按域名定向测速优选、公网 DNS 自动更新、内网穿透、Cloudflare for SaaS 回源与优选入口一键配置、内置 cloudflared 全生命周期管控"
 license = "MIT"
 
 [[bin]]
@@ -33,6 +33,9 @@ cron = "0.12"
 ipnet = "2"
 futures = "0.3"
 bytes = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [profile.release]
 opt-level = "z"
