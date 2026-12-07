@@ -1,6 +1,7 @@
 //! cloudflared 子进程生命周期管理与日志解析。
 
 use std::collections::{HashSet, VecDeque};
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -32,6 +33,7 @@ pub struct ProcessStatus {
     pub edge_locations: Vec<String>,
     pub edges: Vec<String>,
     pub protocol: String,
+    pub metrics_port: u16,
     pub args: Vec<String>,
 }
 
@@ -42,6 +44,7 @@ pub struct TunnelProcess {
     pub args: Vec<String>,
     pub edges: Vec<String>,
     pub protocol: String,
+    pub metrics_port: u16,
     child: AsyncMutex<Option<Child>>,
     pub healthy: AtomicBool,
     pub exited: AtomicBool,
@@ -61,11 +64,15 @@ impl TunnelProcess {
         _edges: &[String],
         logs: Arc<LogStore>,
         generation: u64,
+        reserved_metrics_port: Option<u16>,
     ) -> AppResult<Arc<Self>> {
         if token.trim().is_empty() {
             return Err(AppError::bad_request("隧道 Token 为空"));
         }
-        let args = build_args(cfg, &[]);
+        let metrics_port = allocate_metrics_port(cfg.metrics_port, reserved_metrics_port);
+        let mut effective = cfg.clone();
+        effective.metrics_port = metrics_port;
+        let args = build_args(&effective, &[]);
         let mut command = Command::new(binary);
         command
             .args(&args)
@@ -94,6 +101,7 @@ impl TunnelProcess {
             args: args.clone(),
             edges: Vec::new(),
             protocol: cfg.protocol.clone(),
+            metrics_port,
             child: AsyncMutex::new(Some(child)),
             healthy: AtomicBool::new(false),
             exited: AtomicBool::new(false),
@@ -135,9 +143,18 @@ impl TunnelProcess {
             recent.push_back(line.to_string());
         }
         let lower = line.to_ascii_lowercase();
-        let is_error =
-            lower.contains(" err ") || lower.contains("error") || lower.contains("failed");
-        let is_warn = lower.contains(" warn ") || lower.contains("retrying");
+        // cloudflared 的 WRN 行常带 `error="..."` 属性，不能因为出现 error
+        // 字样就升级成 ERROR；按日志级别 token 判断。
+        let tokens: Vec<&str> = lower.split_whitespace().collect();
+        let is_error = tokens
+            .iter()
+            .any(|token| matches!(*token, "err" | "error" | "ftl" | "fatal"))
+            || lower.contains("level=error")
+            || lower.contains("level=fatal");
+        let is_warn = tokens
+            .iter()
+            .any(|token| matches!(*token, "wrn" | "warn" | "warning"))
+            || lower.contains("retrying");
         let level = if is_error {
             "error"
         } else if is_warn {
@@ -207,13 +224,42 @@ impl TunnelProcess {
                 .clone(),
             edges: self.edges.clone(),
             protocol: self.protocol.clone(),
+            metrics_port: self.metrics_port,
             args: self.args.clone(),
         }
+    }
+
+    pub fn metrics_port(&self) -> u16 {
+        self.metrics_port
     }
 
     pub fn is_alive(&self) -> bool {
         !self.exited.load(Ordering::SeqCst)
     }
+}
+
+fn allocate_metrics_port(configured: u16, reserved: Option<u16>) -> u16 {
+    if configured == 0 {
+        return 0;
+    }
+    // 平滑切换会同时存在新旧两个 cloudflared；固定 metrics 端口会让新进程
+    // 因 “address already in use” 退出。这里从配置端口开始找第一个空闲端口，
+    // 并避开旧进程仍占用的端口。
+    let start = configured as u32;
+    for offset in 0..=50 {
+        let port = start + offset;
+        if port > u16::MAX as u32 {
+            break;
+        }
+        let port = port as u16;
+        if Some(port) == reserved {
+            continue;
+        }
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    0
 }
 
 fn truncate_line(line: &str) -> String {
@@ -290,4 +336,21 @@ fn spawn_monitor(process: Arc<TunnelProcess>, logs: Arc<LogStore>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::allocate_metrics_port;
+
+    #[test]
+    fn metrics_port_zero_keeps_metrics_disabled() {
+        assert_eq!(allocate_metrics_port(0, None), 0);
+    }
+
+    #[test]
+    fn metrics_port_never_reuses_the_old_process_port() {
+        let configured = 47222;
+        let allocated = allocate_metrics_port(configured, Some(configured));
+        assert_ne!(allocated, configured);
+    }
 }

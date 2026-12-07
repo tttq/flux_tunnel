@@ -86,7 +86,7 @@ pub async fn run_verify(service: &SaasService, deep: bool) -> AppResult<SaasVeri
 
     // 2. 本地 Tunnel
     let tunnel = service.tunnel.status().await;
-    let metrics_port = service.config.snapshot().await.tunnel.metrics_port;
+    let metrics_port = tunnel.metrics_port;
     let mut metrics_ready_connections = None;
     let mut metrics_ok = None;
     let mut metrics_note = String::new();

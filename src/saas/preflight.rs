@@ -12,9 +12,104 @@ use crate::speedtest::resolver;
 use super::types::{SaasInput, SaasIssue, SaasPlan, SaasPlanStep, SaasPreflight};
 use super::{sanitize_input, SaasService};
 
+const DEFAULT_PREFERRED_TARGETS: &[&str] = &["www.visa.cn", "www.cloudflare.com"];
+
+fn under_zone(host: &str, zone: &str) -> bool {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let zone = zone.trim().trim_end_matches('.').to_ascii_lowercase();
+    !zone.is_empty() && (host == zone || host.ends_with(&format!(".{zone}")))
+}
+
+/// 未填写优选域名时，优先使用最近测速结果中延迟最低、节点最稳定的域名；
+/// 没有测速数据时回退到内置的公共 Cloudflare 域名，用户仍可在界面修改。
+async fn auto_preferred_target(
+    service: &SaasService,
+    input: &SaasInput,
+) -> Option<(String, String)> {
+    let cfg = service.config.snapshot().await;
+    let saas_zone_name = cfg
+        .cloudflare
+        .zones
+        .iter()
+        .find(|zone| zone.id == input.saas_zone_id)
+        .map(|zone| zone.name.clone())
+        .unwrap_or_default();
+    let customer_zone_name = cfg
+        .cloudflare
+        .zones
+        .iter()
+        .find(|zone| zone.id == input.customer_zone_id)
+        .map(|zone| zone.name.clone())
+        .unwrap_or_default();
+    let mut candidates: Vec<(String, f64, usize, f64)> = Vec::new();
+    for run in service.speedtest.latest_all().await {
+        let Some(domain) = cfg.domains.iter().find(|domain| domain.id == run.domain_id) else {
+            continue;
+        };
+        if !domain.enabled || run.nodes.is_empty() {
+            continue;
+        }
+        let host = run.domain.trim().trim_end_matches('.').to_ascii_lowercase();
+        if host.is_empty()
+            || host.eq_ignore_ascii_case(&input.public_hostname)
+            || host.eq_ignore_ascii_case(&input.fallback_origin)
+            || host.eq_ignore_ascii_case(&input.acceleration_hostname)
+            || under_zone(&host, &saas_zone_name)
+            || under_zone(&host, &customer_zone_name)
+        {
+            continue;
+        }
+        let latency = if run.avg_latency_ms > 0.0 {
+            run.avg_latency_ms
+        } else {
+            run.best
+                .as_ref()
+                .map(|node| node.latency_avg)
+                .unwrap_or(0.0)
+        };
+        if latency <= 0.0 {
+            continue;
+        }
+        let loss =
+            run.nodes.iter().map(|node| node.loss_rate).sum::<f64>() / run.nodes.len() as f64;
+        // 延迟为主，丢包作为稳定性惩罚；节点数用于同延迟下的稳定性排序。
+        candidates.push((host, latency + loss * 400.0, run.nodes.len(), loss));
+    }
+    candidates.sort_by(|a, b| {
+        a.1.partial_cmp(&b.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    if let Some((host, score, nodes, loss)) = candidates.into_iter().next() {
+        return Some((
+            host,
+            format!(
+                "（测速评分 {score:.0} ms，{nodes} 个节点，平均丢包 {:.1}%）",
+                loss * 100.0
+            ),
+        ));
+    }
+    DEFAULT_PREFERRED_TARGETS
+        .first()
+        .map(|target| (target.to_string(), "（内置默认，可手动修改）".to_string()))
+}
+
 pub async fn run_preflight(service: &SaasService, input: &SaasInput) -> AppResult<SaasPreflight> {
     let cfg = service.config.snapshot().await;
-    let input = sanitize_input(&cfg, input)?;
+    // 优选域名允许在向导里留空：先按测速/稳定性补一个默认值，再进入严格校验。
+    let mut input = input.clone();
+    let auto_preferred = if input.acceleration_mode.trim().eq_ignore_ascii_case("cname")
+        && input.preferred_target.trim().is_empty()
+    {
+        auto_preferred_target(service, &input).await
+    } else {
+        None
+    };
+    if let Some((target, _)) = &auto_preferred {
+        input.preferred_target = target.clone();
+    }
+    let input = sanitize_input(&cfg, &input)?;
     let saas_zone = SaasService::zone(&cfg, &input.saas_zone_id)
         .cloned()
         .ok_or_else(|| AppError::bad_request("SaaS Zone 不在本地列表"))?;
@@ -392,10 +487,17 @@ pub async fn run_preflight(service: &SaasService, input: &SaasInput) -> AppResul
     }
 
     // 7. 优选目标
+    if let Some((target, detail)) = &auto_preferred {
+        warnings.push(SaasIssue::warning(
+            "AUTO_PREFERRED_TARGET",
+            format!("未填写优选域名，已自动选择 {target}{detail}"),
+            Some("可在第三步「优选域名（CNAME 目标）」中手动修改".to_string()),
+        ));
+    }
     let mut resolved = input.clone();
-    if input.acceleration_mode == "cname" {
-        let chain = resolver::resolve_cname_chain(&service.http, &input.preferred_target).await;
-        let ips = resolver::resolve_domain(&service.http, &input.preferred_target, false)
+    if resolved.acceleration_mode == "cname" {
+        let chain = resolver::resolve_cname_chain(&service.http, &resolved.preferred_target).await;
+        let ips = resolver::resolve_domain(&service.http, &resolved.preferred_target, false)
             .await
             .unwrap_or_default();
         let cf_ips: Vec<String> = ips
@@ -406,7 +508,7 @@ pub async fn run_preflight(service: &SaasService, input: &SaasInput) -> AppResul
         facts.insert(
             "preferred_target".to_string(),
             json!({
-                "target": input.preferred_target,
+                "target": resolved.preferred_target,
                 "cname_chain": chain,
                 "resolved_ips": ips.iter().map(|ip| ip.to_string()).collect::<Vec<_>>(),
                 "cloudflare_ips": cf_ips,
@@ -417,7 +519,7 @@ pub async fn run_preflight(service: &SaasService, input: &SaasInput) -> AppResul
                 "PREFERRED_NOT_CLOUDFLARE",
                 format!(
                     "优选域名 {} 当前解析不到 Cloudflare 边缘 IP，加速可能不生效",
-                    input.preferred_target
+                    resolved.preferred_target
                 ),
                 Some("请确认优选域名可用，或换用其他 CNAME 优选域名".to_string()),
             ));

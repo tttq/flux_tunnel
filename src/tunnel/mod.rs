@@ -51,6 +51,7 @@ pub struct TunnelStatus {
     pub connected_edges: Vec<String>,
     pub connections: usize,
     pub protocol: String,
+    pub metrics_port: u16,
     pub loglevel: String,
     pub configured_connections: u32,
     pub configured_edges: usize,
@@ -944,6 +945,7 @@ impl TunnelManager {
             &edges,
             self.logs.clone(),
             generation,
+            None,
         )
         .await?;
         {
@@ -1119,8 +1121,9 @@ impl TunnelManager {
         let process = self.runtime.read().await.process.clone();
         let process_status: Option<ProcessStatus> = process.as_ref().map(|p| p.status());
         let running = process_status.as_ref().map(|s| !s.exited).unwrap_or(false);
-        let requests_total = if running {
-            health::fetch_metrics_total(cfg.tunnel.metrics_port).await
+        let metrics_port = process_status.as_ref().map(|s| s.metrics_port).unwrap_or(0);
+        let requests_total = if running && metrics_port > 0 {
+            health::fetch_metrics_total(metrics_port).await
         } else {
             None
         };
@@ -1149,6 +1152,7 @@ impl TunnelManager {
                 .unwrap_or_default(),
             connections: process_status.as_ref().map(|s| s.connections).unwrap_or(0),
             protocol: cfg.tunnel.protocol.clone(),
+            metrics_port,
             loglevel: cfg.tunnel.loglevel.clone(),
             configured_connections: cfg.tunnel.connections,
             configured_edges: cfg.tunnel.edge_count,

@@ -589,7 +589,9 @@
         .sort((a, b) => String(b.name).length - String(a.name).length)[0] || null;
     }
 
-    function deriveAutoConfig(forceNames) {
+    function deriveAutoConfig(forceNames, forceFallback) {
+      // 表单变化后旧地址测试结果就失效，避免把上一个域名的回退源警告带到当前表单。
+      if (wizard) wizard.addressTest = null;
       const publicHost = String(wizard.form.public_hostname || '').trim().toLowerCase();
       let customer = zoneForHostname(publicHost) || zoneById(wizard.form.customer_zone_id);
       if (!customer) customer = zones.find((zone) => zone.id !== wizard.form.saas_zone_id) || zones[0];
@@ -607,16 +609,64 @@
       }
       const prefix = (publicHost.split('.')[0] || 'app').replace(/[^a-z0-9-]/gi, '').toLowerCase() || 'app';
       if (saas) {
-        if (forceNames || !wizard.form.fallback_origin) {
-          wizard.form.fallback_origin = prefix + '.' + saas.name;
+        const fallback = String(wizard.form.fallback_origin || '').trim().toLowerCase();
+        const fallbackInSaasZone = fallback === saas.name.toLowerCase() || fallback.endsWith('.' + saas.name.toLowerCase());
+        // Fallback Origin 是 SaaS Zone 级别的共享配置，同一 Zone 的多个访问域名必须共用一个回退源。
+        // 普通表单变化只校验，不反复重写；点「重新生成」才强制使用 fallback.<saas> 规范值。
+        if (forceFallback || !fallbackInSaasZone) {
+          wizard.form.fallback_origin = 'fallback.' + saas.name;
         }
-        if (forceNames || !wizard.form.acceleration_hostname) {
-          wizard.form.acceleration_hostname = 'js.' + saas.name;
+        // 加速入口按当前访问域名前缀生成，保证两个域名各自有关联的加速入口；
+        // 手动填写过则只在点「重新生成」时覆盖。
+        const accel = String(wizard.form.acceleration_hostname || '').trim().toLowerCase();
+        const accelInSaasZone = accel === saas.name.toLowerCase() || accel.endsWith('.' + saas.name.toLowerCase());
+        // `js.<saas>` 是上一版所有域名共用的旧默认值，打开向导后按当前访问域名迁移为独立入口。
+        if (forceNames || !accelInSaasZone || accel === 'js.' + saas.name.toLowerCase()) {
+          wizard.form.acceleration_hostname = prefix + '.js.' + saas.name;
         }
       }
     }
 
+    function underZone(host, zone) {
+      const name = String(host || '').trim().toLowerCase().replace(/\.$/, '');
+      const suffix = String(zone || '').trim().toLowerCase().replace(/\.$/, '');
+      return !!suffix && (name === suffix || name.endsWith('.' + suffix));
+    }
+
+    function preferredCandidates() {
+      const publicHost = String(wizard.form.public_hostname || '').trim().toLowerCase().replace(/\.$/, '');
+      const saasZone = zoneName(wizard.form.saas_zone_id);
+      const customerZone = zoneName(wizard.form.customer_zone_id);
+      const excluded = new Set([
+        publicHost,
+        String(wizard.form.fallback_origin || '').trim().toLowerCase().replace(/\.$/, ''),
+        String(wizard.form.acceleration_hostname || '').trim().toLowerCase().replace(/\.$/, '')
+      ]);
+      const seen = new Set();
+      return domains
+        .filter((domain) => domain.enabled !== false)
+        .map((domain) => {
+          const host = String(domain.domain || '').trim().toLowerCase().replace(/\.$/, '');
+          const latency = Number(domain.latest_latency_ms);
+          const loss = Number(domain.latest_loss_rate || 0);
+          const nodes = Number(domain.node_count || 0);
+          return { host: host, latency: latency, loss: loss, nodes: nodes, score: latency + loss * 400 };
+        })
+        .filter((item) => item.host && item.latency > 0 && !excluded.has(item.host) && !underZone(item.host, saasZone) && !underZone(item.host, customerZone))
+        .filter((item) => seen.has(item.host) ? false : (seen.add(item.host), true))
+        .sort((a, b) => (a.score - b.score) || (b.nodes - a.nodes))
+        .slice(0, 8);
+    }
+
+    function autoPreferredTarget() {
+      const candidates = preferredCandidates();
+      return candidates.length ? candidates[0].host : 'www.visa.cn';
+    }
+
     deriveAutoConfig(false);
+    if (form.acceleration_mode === 'cname' && !String(form.preferred_target || '').trim()) {
+      form.preferred_target = autoPreferredTarget();
+    }
 
     async function loadTunnel(id) {
       const previousTunnel = wizard.lastTunnelId;
@@ -724,9 +774,12 @@
 
     function step2() {
       const customerZone = zoneById(wizard.form.customer_zone_id);
-      const saasCandidates = zones.filter((zone) => !customerZone || zone.id !== customerZone.id);
-      const zoneOptions = (saasCandidates.length ? saasCandidates : zones).map(function (zone) {
-        return '<option value="' + CFT.escape(zone.id) + '" data-name="' + CFT.escape(zone.name) + '" ' + (zone.id === wizard.form.saas_zone_id ? 'selected' : '') + '>' + CFT.escape(zone.name) + ' · ' + CFT.escape(zone.id.slice(0, 8)) + '…</option>';
+      const zoneOptions = zones.map(function (zone) {
+        const isCustomer = !!customerZone && zone.id === customerZone.id;
+        return '<option value="' + CFT.escape(zone.id) + '" data-name="' + CFT.escape(zone.name) + '" ' +
+          (zone.id === wizard.form.saas_zone_id ? 'selected' : '') + (isCustomer ? ' disabled' : '') + '>' +
+          CFT.escape(zone.name) + ' · ' + CFT.escape(zone.id.slice(0, 8)) + '…' +
+          (isCustomer ? '（客户 Zone，不可选）' : '') + '</option>';
       }).join('');
       return '<div class="form-grid">' +
         '<div class="topcoat-field form-span-2"><div class="saas-auto-banner">' + CFT.icon('zap') +
@@ -737,7 +790,7 @@
         '<div class="topcoat-field"><label class="topcoat-label">客户访问 Zone <span class="topcoat-badge topcoat-badge--success">自动识别</span></label>' +
           '<div class="auto-readonly mono">' + CFT.escape(customerZone ? customerZone.name : '等待访问域名匹配') + '</div>' +
           '<input type="hidden" name="customer_zone_id" value="' + CFT.escape(wizard.form.customer_zone_id || '') + '">' +
-          '<div class="section-note">由访问域名后缀匹配；访问域名必须位于该 Zone，且不能与 SaaS Zone 相同。</div></div>' +
+          '<div class="section-note">由访问域名后缀匹配；访问域名必须位于该 Zone，且不能与 SaaS Zone 相同。客户访问 Zone 会显示但不可选；同一 SaaS Zone 可承载多个访问域名。</div></div>' +
         '<div class="topcoat-field form-span-2"><label class="topcoat-label">访问主机名</label>' +
           '<input class="topcoat-input mono" name="public_hostname" value="' + CFT.escape(wizard.form.public_hostname || '') + '" placeholder="oes.777171.xyz">' +
           (zones.length ? '<div style="margin-top:8px;">' + hostComposeHtml(wizard.form.public_hostname) + '</div>' : '') +
@@ -784,6 +837,12 @@
         return '<option value="' + CFT.escape(domain.id) + '" ' + (domain.id === wizard.form.source_domain_id ? 'selected' : '') + '>' +
           CFT.escape(domain.domain) + (domain.last_best_ip ? ' · ' + CFT.escape(domain.last_best_ip) : '') + '</option>';
       }).join('');
+      const preferredList = preferredCandidates();
+      const preferredOptions = preferredList.map(function (item) {
+        return '<option value="' + CFT.escape(item.host) + '" ' + (item.host === wizard.form.preferred_target ? 'selected' : '') + '>' +
+          CFT.escape(item.host) + ' · ' + CFT.escape((item.latency || 0).toFixed(0)) + ' ms · ' +
+          CFT.escape(String(item.nodes || 0)) + ' 节点</option>';
+      }).join('');
       const isA = wizard.form.acceleration_mode === 'a';
       return '<div class="form-grid">' +
         '<div class="topcoat-field"><label class="topcoat-label">加速方式</label>' +
@@ -796,9 +855,10 @@
             '<option value="txt" ' + (wizard.form.ssl_method !== 'http' ? 'selected' : '') + '>TXT（推荐）</option>' +
             '<option value="http" ' + (wizard.form.ssl_method === 'http' ? 'selected' : '') + '>HTTP</option>' +
           '</select><div class="section-note">TXT 名称与值以 Custom Hostname 详情接口返回为准，不猜测。</div></div>' +
-        '<div class="topcoat-field form-span-2" data-mode="cname" style="' + (isA ? 'display:none;' : '') + '"><label class="topcoat-label">优选域名（CNAME 目标）</label>' +
-          '<input class="topcoat-input mono" name="preferred_target" value="' + CFT.escape(wizard.form.preferred_target || '') + '" placeholder="例如 www.visa.cn">' +
-          '<div class="section-note">必须是域名，不能是 IP；预检会解析并确认落到 Cloudflare 边缘。</div></div>' +
+        '<div class="topcoat-field form-span-2" data-mode="cname" style="' + (isA ? 'display:none;' : '') + '"><label class="topcoat-label">优选域名（CNAME 目标） <span class="topcoat-badge topcoat-badge--info">自动</span></label>' +
+          '<div class="input-with-button"><input class="topcoat-input mono" name="preferred_target" value="' + CFT.escape(wizard.form.preferred_target || '') + '" placeholder="例如 www.visa.cn"><button class="topcoat-button topcoat-button--sm" data-wiz="auto-preferred" type="button">自动选择</button></div>' +
+          (preferredOptions ? '<select class="topcoat-select" name="preferred_target_pick" style="margin-top:8px;"><option value="">从最近测速结果选择…</option>' + preferredOptions + '</select>' : '') +
+          '<div class="section-note">默认按最近测速延迟 / 稳定性自动选择，可直接修改；必须是域名，不能是 IP。</div></div>' +
         '<div class="form-span-2" data-mode="a" style="' + (isA ? '' : 'display:none;') + '"><div class="form-grid">' +
           '<div class="topcoat-field"><label class="topcoat-label">测速源域名（可选）</label>' +
             '<select class="topcoat-select" name="source_domain_id"><option value="">不关联，使用下方 IP</option>' + domainOptions + '</select>' +
@@ -911,9 +971,9 @@
       wizard.form.customer_zone_id = (body.querySelector('[name="customer_zone_id"]') || {}).value || wizard.form.customer_zone_id;
     }
 
-    function autoNames() {
+    function autoNames(forceFallback) {
       updateZoneNames();
-      deriveAutoConfig(true);
+      deriveAutoConfig(true, !!forceFallback);
       renderWizard();
     }
 
@@ -983,8 +1043,31 @@
           renderWizard();
         };
       }
-      CFT.$$('[data-wiz="auto-fallback"]', body).forEach((button) => { button.onclick = autoNames; });
-      CFT.$$('[data-wiz="auto-accel"]', body).forEach((button) => { button.onclick = autoNames; });
+      CFT.$$('[data-wiz="auto-fallback"]', body).forEach((button) => { button.onclick = () => autoNames(true); });
+      CFT.$$('[data-wiz="auto-accel"]', body).forEach((button) => { button.onclick = () => autoNames(false); });
+      CFT.$$('[data-wiz="auto-preferred"]', body).forEach((button) => {
+        button.onclick = () => {
+          const target = autoPreferredTarget();
+          if (!target) {
+            CFT.toast('暂无测速候选，请手动填写优选域名', 'warn');
+            return;
+          }
+          wizard.form.preferred_target = target;
+          wizard.addressTest = null;
+          renderWizard();
+          CFT.toast('已自动选择 ' + target, 'success');
+        };
+      });
+      const preferredPick = body.querySelector('[name="preferred_target_pick"]');
+      if (preferredPick) {
+        preferredPick.onchange = () => {
+          if (!preferredPick.value) return;
+          readForm();
+          wizard.form.preferred_target = preferredPick.value;
+          wizard.addressTest = null;
+          renderWizard();
+        };
+      }
       CFT.$$('[data-wiz="test-addresses"]', body).forEach((button) => {
         button.onclick = () => { runAddressTest(); };
       });
@@ -1119,7 +1202,10 @@
         return;
       }
       if (wizard.step === 3) {
-        if (wizard.form.acceleration_mode === 'cname' && !wizard.form.preferred_target) {
+        if (wizard.form.acceleration_mode === 'cname' && !String(wizard.form.preferred_target || '').trim()) {
+          wizard.form.preferred_target = autoPreferredTarget();
+        }
+        if (wizard.form.acceleration_mode === 'cname' && !String(wizard.form.preferred_target || '').trim()) {
           CFT.toast('CNAME 模式需要填写优选域名', 'warn');
           return;
         }

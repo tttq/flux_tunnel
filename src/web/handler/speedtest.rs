@@ -33,6 +33,7 @@ pub struct DomainView {
     pub last_best_ip: Option<String>,
     pub node_count: usize,
     pub latest_latency_ms: Option<f64>,
+    pub latest_loss_rate: Option<f64>,
     pub latest_download_mbps: Option<f64>,
     pub latest_finished_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -65,6 +66,14 @@ pub async fn list_domains(State(state): State<Arc<AppState>>) -> AppResult<impl 
                 last_best_ip: domain.last_best_ip.clone(),
                 node_count: run.map(|r| r.node_count).unwrap_or(0),
                 latest_latency_ms: run.and_then(|r| r.best.as_ref().map(|b| b.latency_avg)),
+                latest_loss_rate: run.map(|r| {
+                    if r.nodes.is_empty() {
+                        0.0
+                    } else {
+                        r.nodes.iter().map(|node| node.loss_rate).sum::<f64>()
+                            / r.nodes.len() as f64
+                    }
+                }),
                 latest_download_mbps: run
                     .and_then(|r| r.best.as_ref().and_then(|b| b.download_mbps)),
                 latest_finished_at: run.map(|r| r.finished_at),

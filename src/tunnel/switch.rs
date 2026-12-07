@@ -37,8 +37,17 @@ pub async fn hot_switch(
     old: Option<Arc<TunnelProcess>>,
     generation: u64,
 ) -> AppResult<Arc<TunnelProcess>> {
-    let candidate =
-        TunnelProcess::spawn(binary, cfg, token, edges, logs.clone(), generation).await?;
+    let reserved_metrics = old.as_ref().map(|process| process.metrics_port());
+    let candidate = TunnelProcess::spawn(
+        binary,
+        cfg,
+        token,
+        edges,
+        logs.clone(),
+        generation,
+        reserved_metrics,
+    )
+    .await?;
     let timeout = Duration::from_secs(cfg.switch_timeout_secs.clamp(5, 120));
     if wait_until_healthy(&candidate, timeout).await {
         if let Some(old) = old {
