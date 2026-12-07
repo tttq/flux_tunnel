@@ -214,7 +214,8 @@
   };
 
   api.saas = {
-    status: () => request('/saas/status'),
+    status: (hostname) => request('/saas/status' + (hostname ? query({ hostname }) : '')),
+    domains: () => request('/saas/domains'),
     config: () => request('/saas/config'),
     saveConfig: (payload) => request('/saas/config', { method: 'POST', body: payload }),
     preflight: (input) => request('/saas/preflight', { method: 'POST', body: input }),

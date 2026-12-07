@@ -7,95 +7,28 @@
 
   window.Views = window.Views || {};
 
-  function triggerDownload(url) {
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = '';
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-  }
-
-  function sortNodes(nodes, key, asc) {
-    const list = (nodes || []).slice();
-    list.sort((a, b) => {
-      let left = a[key];
-      let right = b[key];
-      if (key === 'download_mbps') {
-        left = left === null || left === undefined ? -1 : left;
-        right = right === null || right === undefined ? -1 : right;
-      }
-      if (typeof left === 'string' || typeof right === 'string') {
-        const result = String(left || '').localeCompare(String(right || ''));
-        return asc ? result : -result;
-      }
-      const result = (Number(left) || 0) - (Number(right) || 0);
-      return asc ? result : -result;
-    });
-    return list;
-  }
-
-  function nodeTable(run, sortKey, sortAsc) {
-    if (!run || !run.nodes || !run.nodes.length) {
-      return CFT.empty('暂无节点数据', '点击右上角「节点测速」解析域名并探测 Cloudflare 边缘节点', 'gauge');
-    }
-    const nodes = sortNodes(run.nodes, sortKey || 'rank', sortAsc !== false);
-    const header = (key, label, width) =>
-      '<th class="sortable ' + (sortKey === key ? (sortAsc ? 'sort-asc' : 'sort-desc') : '') + '" data-sort="' + key + '"' + (width ? ' style="width:' + width + '"' : '') + '>' + label + '</th>';
-    const rows = nodes.map((node) => {
-      const rank = node.rank || 0;
-      return '<tr class="rank-row ' + (rank === 1 ? 'rank-row--first' : '') + '">' +
-        '<td><span class="rank-badge ' + (rank === 1 ? 'rank-badge--1' : (rank === 2 ? 'rank-badge--2' : (rank === 3 ? 'rank-badge--3' : ''))) + '">' + rank + '</span></td>' +
-        '<td><div class="ip-cell"><span class="cell-mono">' + CFT.escape(node.ip) + '</span>' +
-          '<button class="icon-btn copy-btn" data-copy="' + CFT.escape(node.ip) + '" title="复制 IP" type="button" style="width:24px;height:24px;">' + CFT.icon('copy') + '</button></div></td>' +
-        '<td><span class="topcoat-badge topcoat-badge--info">' + CFT.escape(node.location || node.region || '未知') + '</span></td>' +
-        '<td class="' + CFT.latencyClass(node.latency_avg) + ' cell-strong">' + CFT.fmt.ms(node.latency_avg) + '</td>' +
-        '<td class="mono muted nowrap" style="font-size:11px;">' + CFT.fmt.msNumber(node.latency_min) + '/' + CFT.fmt.msNumber(node.latency_max) + ' ms</td>' +
-        '<td>' + (node.loss_rate > 0 ? '<span style="color:var(--red)">' + CFT.fmt.pct(node.loss_rate, 1) + '</span>' : '<span class="muted">0%</span>') + '</td>' +
-        '<td class="speed-cell">' + (node.download_mbps !== null && node.download_mbps !== undefined
-          ? '<strong>' + Number(node.download_mbps).toFixed(1) + '</strong> Mbps'
-          : '<span class="muted">—</span>') + '</td>' +
-      '</tr>';
-    }).join('');
-    return '<div class="topcoat-table-wrap"><table class="topcoat-table">' +
-      '<thead><tr>' + header('rank', '排名', '56px') + '<th>IP 地址</th><th style="width:130px;">地区</th>' +
-      header('latency_avg', '平均延迟', '110px') + '<th style="width:140px;">最小 / 最大</th>' +
-      header('loss_rate', '丢包', '90px') + header('download_mbps', '下载速度', '130px') + '</tr></thead>' +
-      '<tbody>' + rows + '</tbody></table></div>';
-  }
-
   window.Views.speedtest = {
     async render(container, ctx) {
       let disposed = false;
-      let pollTimer = null;
       let loadToken = 0;
-      let completedNotice = false;
       const state = {
         domains: [],
         groups: [],
         selectedId: null,
-        latestRun: null,
-        history: [],
-        viewingHistory: null,
         routeTrace: null,
         routeBusy: false,
         routeError: '',
-        running: false,
-        progress: null,
         filter: '',
-        group: '',
-        sortKey: 'rank',
-        sortAsc: true
+        group: ''
       };
 
       container.innerHTML =
         '<div class="page" id="speedtest-page">' +
           '<div class="page-header">' +
             '<div><div class="page-title-row"><h1 class="page-title">域名路由跳点测试</h1><span class="topcoat-badge topcoat-badge--muted" id="speedtest-count">—</span></div>' +
-            '<div class="page-subtitle">从当前设备解析域名并逐跳追踪网络路径，查看每一跳的节点 IP、延迟与可达性；边缘节点测速作为辅助保留</div></div>' +
+            '<div class="page-subtitle">从当前设备解析域名并逐跳追踪网络路径，查看每一跳的节点 IP、国家/城市与最小响应延迟；本页不执行边缘节点测速。</div></div>' +
             '<div class="page-actions">' +
               '<button class="topcoat-button topcoat-button--sm" data-act="refresh" type="button">' + CFT.icon('refresh') + '刷新</button>' +
-              '<button class="topcoat-button topcoat-button--sm" data-act="run-all" type="button">' + CFT.icon('activity') + '<span data-run-label>全部节点测速</span></button>' +
               '<button class="topcoat-button topcoat-button--sm" data-act="add" type="button">' + CFT.icon('plus') + '添加域名</button>' +
               '<button class="topcoat-button topcoat-button--cta topcoat-button--sm" data-act="route-trace" type="button">' + CFT.icon('route') + '跳点测试</button>' +
             '</div>' +
@@ -118,7 +51,7 @@
               '<div class="domain-list" id="domain-list">' + CFT.loading('加载域名…') + '</div>' +
               '<div class="domain-footer"><span id="domain-footer-count">—</span><span id="domain-footer-status" class="muted">空闲</span></div>' +
             '</div>' +
-            '<div id="result-area">' + CFT.loading('加载测速结果…') + '</div>' +
+            '<div id="result-area">' + CFT.loading('加载域名…') + '</div>' +
           '</div>' +
         '</div>';
 
@@ -129,7 +62,7 @@
       const groupSelect = root.querySelector('#domain-group-filter');
 
       function selectedDomain() {
-        return state.domains.find((d) => d.id === state.selectedId) || null;
+        return state.domains.find((item) => item.id === state.selectedId) || null;
       }
 
       function filteredDomains() {
@@ -150,14 +83,14 @@
         } else {
           listEl.innerHTML = list.map((domain) => {
             const active = domain.id === state.selectedId;
-            const latency = domain.latest_latency_ms !== null && domain.latest_latency_ms !== undefined
-              ? '<span class="' + CFT.latencyClass(domain.latest_latency_ms) + '">' + CFT.fmt.ms(domain.latest_latency_ms) + '</span>'
-              : '<span>未测速</span>';
+            const route = domain.zone_name
+              ? CFT.escape(domain.zone_name) + ' · ' + CFT.escape(domain.record_name || '@')
+              : '未匹配 Zone';
             return '<div class="domain-item ' + (active ? 'active' : '') + '" data-id="' + CFT.escape(domain.id) + '" role="button" tabindex="0">' +
               '<span class="topcoat-status-dot ' + (domain.enabled ? 'topcoat-status-dot--ok' : '') + '"></span>' +
               '<div class="domain-item__main">' +
                 '<div class="domain-item__name" title="' + CFT.escape(domain.domain) + '">' + CFT.escape(domain.domain) + '</div>' +
-                '<div class="domain-item__meta"><span>' + CFT.escape(domain.group || '默认') + '</span><span class="dot-sep">·</span>' + latency +
+                '<div class="domain-item__meta"><span>' + CFT.escape(domain.group || '默认') + '</span><span class="dot-sep">·</span><span>' + route + '</span>' +
                   (domain.auto_dns ? '<span class="dot-sep">·</span><span style="color:var(--accent);">自动 DNS</span>' : '') +
                 '</div>' +
               '</div>' +
@@ -168,7 +101,7 @@
             '</div>';
           }).join('');
         }
-        const enabled = state.domains.filter((d) => d.enabled).length;
+        const enabled = state.domains.filter((domain) => domain.enabled).length;
         root.querySelector('#speedtest-count').textContent = state.domains.length + ' 个域名';
         root.querySelector('#domain-footer-count').textContent = '共 ' + state.domains.length + ' 个 · 启用 ' + enabled + ' 个';
       }
@@ -177,9 +110,7 @@
         const groups = state.groups.slice();
         if (state.group && groups.indexOf(state.group) < 0) groups.push(state.group);
         groupSelect.innerHTML = '<option value="">全部分组</option>' +
-          groups.map((g) => '<option value="' + CFT.escape(g) + '"' + (g === state.group ? ' selected' : '') + '>' + CFT.escape(g) + '</option>').join('');
-        const label = root.querySelector('[data-run-label]');
-        if (label) label.textContent = state.group ? state.group + ' 分组节点测速' : '全部节点测速';
+          groups.map((group) => '<option value="' + CFT.escape(group) + '"' + (group === state.group ? ' selected' : '') + '>' + CFT.escape(group) + '</option>').join('');
       }
 
       function routeCard(domain) {
@@ -187,7 +118,7 @@
         const hops = trace ? (trace.hops || []) : [];
         let body = '';
         if (state.routeBusy) {
-          body = CFT.loading('正在逐跳追踪 ' + domain.domain + '，最多 14 跳…');
+          body = CFT.loading('正在逐跳追踪 ' + domain.domain + '，并查询每一跳的国家/城市…');
         } else if (state.routeError) {
           body = '<div class="warning-banner">' + CFT.icon('alert') + '<span>' + CFT.escape(state.routeError) + '</span></div>';
         } else if (!trace) {
@@ -200,16 +131,21 @@
             '<div class="route-summary__item"><span>工具 / 耗时</span><strong class="mono">' + CFT.escape(trace.tool || '—') + ' · ' + CFT.fmt.msNumber(trace.elapsed_ms) + ' ms</strong></div>' +
             '</div>';
           const rows = hops.map(function (hop) {
+            const location = hop.ip ? (hop.location || '未知') : '—';
+            const locationTitle = [hop.country, hop.region, hop.city].filter(Boolean).join(' · ');
             return '<tr class="' + (hop.ip ? '' : 'route-hop--empty') + '">' +
               '<td><span class="rank-badge">' + hop.ttl + '</span></td>' +
               '<td class="mono cell-strong">' + (hop.ip ? CFT.escape(hop.ip) : '<span class="muted">* * * 无响应</span>') + '</td>' +
+              '<td>' + (hop.ip
+                ? '<span class="topcoat-badge topcoat-badge--info"' + (locationTitle ? ' title="' + CFT.escape(locationTitle) + '"' : '') + '>' + CFT.escape(location) + '</span>'
+                : '<span class="muted">—</span>') + '</td>' +
               '<td class="' + (hop.latency_ms !== null && hop.latency_ms !== undefined ? CFT.latencyClass(hop.latency_ms) : 'muted') + ' cell-strong">' + (hop.latency_ms !== null && hop.latency_ms !== undefined ? CFT.fmt.ms(hop.latency_ms) : '—') + '</td>' +
               '<td class="route-hop__raw">' + CFT.escape(hop.raw || '') + '</td>' +
             '</tr>';
           }).join('');
           body = summary +
             (trace.ok && hops.length
-              ? '<div class="topcoat-table-wrap" style="margin-top:10px;"><table class="topcoat-table route-table"><thead><tr><th style="width:58px;">跳</th><th>节点 IP</th><th style="width:100px;">延迟</th><th>原始响应</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+              ? '<div class="topcoat-table-wrap" style="margin-top:10px;"><table class="topcoat-table route-table"><thead><tr><th style="width:58px;">跳</th><th>节点 IP</th><th style="width:150px;">途径地区</th><th style="width:100px;">响应延迟</th><th>原始响应</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
               : '<div class="warning-banner">' + CFT.icon('alert') + '<span>' + CFT.escape(trace.message || '没有获取到有效跳点') + '</span></div>') +
             '<div class="fs-11 muted mt-8">' + CFT.escape(trace.message || '') + '</div>';
         }
@@ -219,137 +155,18 @@
           '<div class="topcoat-card__body">' + body + '</div></div>';
       }
 
-      function summaryHtml(run) {
-        const best = run && run.best;
-        return '<div class="summary-strip">' +
-          '<div class="summary-item"><div class="summary-item__label">最优 IP</div><div class="summary-item__value mono">' + (best ? CFT.escape(best.ip) : '—') + '</div></div>' +
-          '<div class="summary-item"><div class="summary-item__label">平均延迟</div><div class="summary-item__value ' + (best ? CFT.latencyClass(best.latency_avg) : '') + '">' + (best ? CFT.fmt.ms(best.latency_avg) : '—') + '</div></div>' +
-          '<div class="summary-item"><div class="summary-item__label">丢包率</div><div class="summary-item__value">' + (best ? CFT.fmt.pct(best.loss_rate, 1) : '—') + '</div></div>' +
-          '<div class="summary-item"><div class="summary-item__label">下载速度</div><div class="summary-item__value">' + (best && best.download_mbps !== null && best.download_mbps !== undefined ? Number(best.download_mbps).toFixed(2) + ' <small>Mbps</small>' : '—') + '</div></div>' +
-          '<div class="summary-item"><div class="summary-item__label">参与节点</div><div class="summary-item__value">' + (run ? CFT.fmt.num(run.node_count) : '—') + ' <small>个</small></div></div>' +
-        '</div>';
-      }
-
-      function runHeader(domain, run) {
-        return '<div class="topcoat-card__header" style="align-items:flex-start;flex-wrap:wrap;">' +
-          '<div style="min-width:0;">' +
-            '<div class="row gap-8 wrap"><span class="result-domain">' + CFT.escape(domain.domain) + '</span>' +
-              '<span class="topcoat-badge">' + CFT.escape(domain.group || '默认') + '</span>' +
-              (domain.auto_dns ? '<span class="topcoat-badge topcoat-badge--accent">自动 DNS</span>' : '') +
-              (state.viewingHistory ? '<span class="topcoat-badge topcoat-badge--warn">历史快照</span>' : '<span class="topcoat-badge topcoat-badge--success">最新结果</span>') +
-            '</div>' +
-            '<div class="result-domain-meta">' +
-              '<span>' + (domain.zone_name ? 'Zone ' + CFT.escape(domain.zone_name) : '未匹配 Zone') + '</span>' +
-              '<span class="dot-sep">·</span><span>记录 ' + CFT.escape(domain.record_name || '@') + '</span>' +
-              (run ? '<span class="dot-sep">·</span><span>测于 ' + CFT.fmt.time(run.finished_at) + '</span>' : '') +
-            '</div>' +
-          '</div>' +
-          '<div class="page-actions" style="margin-left:auto;">' +
-            '<select class="topcoat-select" id="history-select" style="width:186px;height:30px;" title="选择历史测速记录">' +
-              '<option value="latest">最新结果</option>' +
-              state.history.map((item) => '<option value="' + CFT.escape(item.id) + '"' + (state.viewingHistory && state.viewingHistory.id === item.id ? ' selected' : '') + '>' +
-                CFT.fmt.shortTime(item.finished_at) + ' · ' + CFT.fmt.ms(item.best_latency_ms || 0) + '</option>').join('') +
-            '</select>' +
-            '<button class="topcoat-button topcoat-button--sm" data-act="export" type="button"' + (run ? '' : ' disabled') + '>' + CFT.icon('download') + 'CSV</button>' +
-            '<button class="topcoat-button topcoat-button--sm" data-act="edit" type="button">' + CFT.icon('settings') + '设置</button>' +
-            '<button class="topcoat-button topcoat-button--sm" data-act="route-trace" type="button">' + CFT.icon('route') + '跳点测试</button>' +
-            '<button class="topcoat-button topcoat-button--cta topcoat-button--sm" data-act="run" type="button">' + CFT.icon('activity') + '节点测速</button>' +
-          '</div>' +
-        '</div>';
-      }
-
       function renderResult() {
         const domain = selectedDomain();
         if (!domain) {
           resultEl.innerHTML = '<div class="topcoat-card"><div class="topcoat-card__body">' +
-            CFT.empty('请选择域名', state.domains.length ? '从左侧列表选择一个域名查看测速结果' : '先添加一个需要优化的域名，再开始测速', 'globe') +
+            CFT.empty('请选择域名', state.domains.length ? '从左侧列表选择一个域名查看路由跳点' : '先添加一个需要追踪的域名，再执行跳点测试', 'globe') +
             (!state.domains.length ? '<div class="text-center mt-8"><button class="topcoat-button topcoat-button--cta topcoat-button--sm" data-act="add" type="button">' + CFT.icon('plus') + '添加域名</button></div>' : '') +
             '</div></div>';
           return;
         }
-        const run = state.viewingHistory || state.latestRun;
-        const progress = state.progress;
-        const banner = state.running
-          ? '<div class="run-progress" id="run-banner" style="border-radius:8px 8px 0 0;">' +
-              '<span class="topcoat-spinner"></span>' +
-              '<span data-run-label style="min-width:200px;">' + CFT.escape((progress && progress.stage) || '测速进行中') + ' · ' + CFT.escape((progress && progress.domain) || domain.domain) + ' · ' + ((progress && progress.done) || 0) + '/' + ((progress && progress.total) || 0) + '</span>' +
-              '<div class="topcoat-progress"><div class="topcoat-progress__bar" style="width:' + ((progress && progress.total) ? Math.round((progress.done / progress.total) * 100) : 4) + '%;"></div></div>' +
-            '</div>'
-          : '';
-
-        resultEl.innerHTML = routeCard(domain) +
-          '<div class="topcoat-card" style="margin-top:14px;">' +
-          runHeader(domain, run) +
-          '<div class="topcoat-card__body topcoat-card__body--flush">' +
-            '<div style="border-bottom:1px solid var(--border-soft);">' +
-              banner +
-              '<div class="result-hero">' + summaryHtml(run) +
-                (run && run.warning ? '<div class="warning-banner">' + CFT.icon('alert') + '<span>' + CFT.escape(run.warning) + '</span></div>' : '') +
-                (!run ? '<div class="mt-12 muted fs-12">该域名尚未测速。测速将解析域名的 Cloudflare 边缘 IP，执行 TCP 延迟与下载测试，并按规则生成推荐排序。</div>' : '') +
-              '</div>' +
-            '</div>' +
-            '<div style="padding:12px 14px 4px;display:flex;align-items:center;justify-content:space-between;">' +
-              '<div class="fw-500">边缘节点测速 <span class="topcoat-badge topcoat-badge--muted">辅助</span> <span class="muted fs-11" style="font-weight:400;">' + (run ? '按下载降序 → 丢包升序 → 延迟升序' : '') + '</span></div>' +
-              (run ? '<span class="muted fs-11">' + CFT.fmt.duration((run.duration_ms || 0) / 1000) + ' · ' + (run.trigger === 'manual' ? '手动' : '调度') + '</span>' : '') +
-            '</div>' +
-            '<div id="node-table-container">' + nodeTable(run, state.sortKey, state.sortAsc) + '</div>' +
-          '</div>' +
-        '</div>';
-      }
-
-      function updateRunningUI() {
-        root.querySelectorAll('[data-act="run"], [data-act="run-all"]').forEach((button) => {
-          button.disabled = !!state.running;
-        });
-        const banner = root.querySelector('#run-banner');
-        if (state.running && !banner) {
-          renderResult();
-          return;
-        }
-        if (banner) {
-          const progress = state.progress || {};
-          const label = banner.querySelector('[data-run-label]');
-          if (label) {
-            label.textContent = (progress.stage || '测速进行中') + ' · ' + (progress.domain || '') + ' · ' + (progress.done || 0) + '/' + (progress.total || 0);
-          }
-          const bar = banner.querySelector('.topcoat-progress__bar');
-          if (bar) bar.style.width = (progress.total ? Math.round((progress.done / progress.total) * 100) : 4) + '%';
-        }
+        resultEl.innerHTML = routeCard(domain);
         const footer = root.querySelector('#domain-footer-status');
-        if (footer) footer.textContent = state.running ? '测速进行中' : '空闲';
-      }
-
-      async function refreshStatus() {
-        let status;
-        try {
-          status = await api.speedtest.status();
-        } catch (error) {
-          return;
-        }
-        if (disposed) return;
-        state.running = !!status.running;
-        state.progress = status;
-        updateRunningUI();
-        if (!status.running) {
-          stopPolling();
-          if (!completedNotice) {
-            completedNotice = true;
-            CFT.toast('测速任务已完成', 'success');
-          }
-          await reloadAll(false);
-        }
-      }
-
-      function startPolling() {
-        if (pollTimer || disposed) return;
-        pollTimer = setInterval(refreshStatus, 2000);
-      }
-
-      function stopPolling() {
-        if (pollTimer) {
-          clearInterval(pollTimer);
-          pollTimer = null;
-        }
+        if (footer) footer.textContent = state.routeBusy ? '追踪中' : '空闲';
       }
 
       async function reloadAll(keepSelection) {
@@ -364,42 +181,17 @@
         if (token !== loadToken || disposed) return;
         state.domains = data.domains || [];
         state.groups = data.groups || [];
-        state.running = !!data.running;
-        state.progress = data.progress || null;
-        if (!keepSelection || !state.domains.some((d) => d.id === state.selectedId)) {
-          const firstEnabled = state.domains.find((d) => d.enabled) || state.domains[0];
+        if (!keepSelection || !state.domains.some((domain) => domain.id === state.selectedId)) {
+          const firstEnabled = state.domains.find((domain) => domain.enabled) || state.domains[0];
           state.selectedId = firstEnabled ? firstEnabled.id : null;
         }
         renderGroupOptions();
         renderDomainList();
-        if (state.running) startPolling();
-        if (!state.selectedId) {
-          renderResult();
-          return;
-        }
-        await loadSelected(token);
+        renderResult();
+        if (!state.selectedId) return;
         const selected = selectedDomain();
         if (selected && (!state.routeTrace || state.routeTrace.domain !== selected.domain)) {
           traceRoute(selected.id, true);
-        }
-      }
-
-      async function loadSelected(token) {
-        const domainId = state.selectedId;
-        if (!domainId) return;
-        state.viewingHistory = null;
-        try {
-          const results = await Promise.all([
-            api.speedtest.latest(domainId),
-            api.speedtest.history(domainId, 20)
-          ]);
-          if (disposed || (token && token !== loadToken) || state.selectedId !== domainId) return;
-          state.latestRun = results[0];
-          state.history = results[1] || [];
-          renderResult();
-          updateRunningUI();
-        } catch (error) {
-          if (!disposed) CFT.toast(error.message, 'error');
         }
       }
 
@@ -428,43 +220,16 @@
       async function selectDomain(id) {
         if (state.selectedId === id) return;
         state.selectedId = id;
-        state.viewingHistory = null;
-        state.latestRun = null;
-        state.history = [];
         state.routeTrace = null;
         state.routeError = '';
         renderDomainList();
-        resultEl.innerHTML = CFT.loading('加载测速结果…');
-        await loadSelected(++loadToken);
-        if (!disposed) traceRoute(id, true);
-      }
-
-      async function run(domainId) {
-        if (state.running) {
-          CFT.toast('已有测速任务正在执行，请稍候', 'warn');
-          return;
-        }
-        completedNotice = false;
-        try {
-          const payload = domainId ? { domain_id: domainId } : (state.group ? { group: state.group } : {});
-          await api.speedtest.run(payload);
-          const total = domainId
-            ? 1
-            : (state.group
-              ? state.domains.filter((d) => d.enabled && d.group === state.group).length
-              : state.domains.filter((d) => d.enabled).length);
-          state.running = true;
-          state.progress = { running: true, stage: '启动中', domain: '', done: 0, total: total };
-          updateRunningUI();
-          CFT.toast(state.group && !domainId ? '「' + state.group + '」分组测速已启动' : '测速任务已启动', 'success');
-          startPolling();
-        } catch (error) {
-          CFT.toast(error.message, 'error');
-        }
+        resultEl.innerHTML = CFT.loading('加载路由跳点…');
+        renderResult();
+        await traceRoute(id, true);
       }
 
       function openAddModal() {
-        const groups = state.groups.map((g) => '<option value="' + CFT.escape(g) + '">' + CFT.escape(g) + '</option>').join('');
+        const groups = state.groups.map((group) => '<option value="' + CFT.escape(group) + '">' + CFT.escape(group) + '</option>').join('');
         const modal = CFT.modal({
           title: '添加域名',
           body: '<form id="add-domain-form" class="settings-form">' +
@@ -630,21 +395,6 @@
       }
 
       root.addEventListener('click', async (event) => {
-        const sortHeader = event.target.closest('[data-sort]');
-        if (sortHeader) {
-          const key = sortHeader.dataset.sort;
-          if (state.sortKey === key) state.sortAsc = !state.sortAsc;
-          else { state.sortKey = key; state.sortAsc = key === 'rank' || key === 'latency_avg' || key === 'loss_rate'; }
-          const run = state.viewingHistory || state.latestRun;
-          const wrap = root.querySelector('#node-table-container');
-          if (wrap) wrap.innerHTML = nodeTable(run, state.sortKey, state.sortAsc);
-          return;
-        }
-        const copyButton = event.target.closest('[data-copy]');
-        if (copyButton) {
-          CFT.copy(copyButton.dataset.copy);
-          return;
-        }
         if (event.target.closest('.topcoat-switch')) return;
         const item = event.target.closest('.domain-item');
         if (item) {
@@ -661,16 +411,7 @@
           CFT.setBusy(action, true, '刷新中…');
           await reloadAll(true);
           CFT.setBusy(action, false);
-        } else if (act === 'run') await run(state.selectedId);
-        else if (act === 'run-all') await run(null);
-        else if (act === 'route-trace') await traceRoute(state.selectedId, false);
-        else if (act === 'export') {
-          const runData = state.viewingHistory || state.latestRun;
-          if (runData) {
-            triggerDownload(api.speedtest.historyExportUrl(runData.id));
-            CFT.toast('正在导出 CSV 文件…', 'info');
-          }
-        }
+        } else if (act === 'route-trace') await traceRoute(state.selectedId, false);
       });
 
       listEl.addEventListener('change', async (event) => {
@@ -680,7 +421,7 @@
         input.disabled = true;
         try {
           const result = await api.speedtest.toggleDomain(id, input.checked);
-          const domain = state.domains.find((d) => d.id === id);
+          const domain = state.domains.find((item) => item.id === id);
           if (domain) domain.enabled = result.enabled;
           CFT.toast('域名已' + (result.enabled ? '启用' : '停用'), 'success');
           renderDomainList();
@@ -713,34 +454,10 @@
         renderDomainList();
       });
 
-      resultEl.addEventListener('change', async (event) => {
-        if (event.target.id !== 'history-select') return;
-        const value = event.target.value;
-        const domain = selectedDomain();
-        if (!domain) return;
-        if (value === 'latest') {
-          state.viewingHistory = null;
-          await loadSelected(++loadToken);
-          return;
-        }
-        try {
-          const detail = await api.speedtest.historyDetail(value);
-          if (disposed) return;
-          state.viewingHistory = detail;
-          state.sortKey = 'rank';
-          state.sortAsc = true;
-          renderResult();
-        } catch (error) {
-          CFT.toast(error.message, 'error');
-        }
-      });
-
       await reloadAll(false);
-      if (state.running) startPolling();
 
       return function cleanup() {
         disposed = true;
-        stopPolling();
       };
     }
   };

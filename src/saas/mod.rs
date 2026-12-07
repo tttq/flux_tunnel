@@ -29,7 +29,7 @@ use crate::cloudflare_dns::DnsService;
 use crate::common::error::{AppError, AppResult};
 use crate::common::log::LogStore;
 use crate::common::utils::{atomic_write, normalize_domain};
-use crate::config::schema::{AppConfig, ZoneConfig};
+use crate::config::schema::{AppConfig, SaasConfig, ZoneConfig};
 use crate::config::ConfigManager;
 use crate::scheduler::alert::AlertDispatcher;
 use crate::speedtest::SpeedtestService;
@@ -608,12 +608,25 @@ impl SaasService {
         verify::run_verify(self, deep).await
     }
 
-    /// 页面状态：配置 + Cloudflare 资源 + 最近验证，Cloudflare 读取失败不阻断页面。
-    pub async fn status_view(&self) -> Value {
+    /// 指定域名时实时读取 Cloudflare 的现有 SaaS 配置，返回只读切换视图。
+    pub async fn status_view_for(&self, hostname: Option<&str>) -> Value {
         let cfg = self.config.snapshot().await;
+        let requested = hostname
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.trim_end_matches('.').to_ascii_lowercase());
+        let is_current = requested.as_deref().map_or(true, |value| {
+            value.eq_ignore_ascii_case(&cfg.saas.public_hostname)
+        });
+        let saas = if is_current {
+            cfg.saas.clone()
+        } else {
+            self.synced_domain_config(&cfg, requested.as_deref().unwrap_or_default())
+                .await
+        };
         let state = self.state.read().await.clone();
         let job = self.job.read().await.clone();
-        let input = SaasInput::from_config(&cfg.saas);
+        let input = SaasInput::from_config(&saas);
         let mut cloudflare = json!({
             "custom_hostname": Value::Null,
             "fallback_origin": Value::Null,
@@ -625,55 +638,41 @@ impl SaasService {
             },
             "error": Value::Null,
         });
-        if cfg.saas.enabled && !cfg.saas.public_hostname.trim().is_empty() {
-            match self.client_for_saved_zone(&cfg.saas.saas_zone_id).await {
+        if saas.enabled && !saas.public_hostname.trim().is_empty() {
+            match self.client_for_saved_zone(&saas.saas_zone_id).await {
                 Ok(client) => {
                     let ch = client
-                        .list_custom_hostnames(
-                            &cfg.saas.saas_zone_id,
-                            Some(&cfg.saas.public_hostname),
-                        )
+                        .list_custom_hostnames(&saas.saas_zone_id, Some(&saas.public_hostname))
                         .await
                         .ok()
                         .and_then(|items| {
                             items.into_iter().find(|item| {
-                                item.hostname
-                                    .eq_ignore_ascii_case(&cfg.saas.public_hostname)
+                                item.hostname.eq_ignore_ascii_case(&saas.public_hostname)
                             })
                         });
                     let fallback = client
-                        .get_fallback_origin(&cfg.saas.saas_zone_id)
+                        .get_fallback_origin(&saas.saas_zone_id)
                         .await
                         .ok()
                         .flatten();
                     let fallback_records = client
-                        .list_records(
-                            &cfg.saas.saas_zone_id,
-                            None,
-                            Some(&cfg.saas.fallback_origin),
-                        )
+                        .list_records(&saas.saas_zone_id, None, Some(&saas.fallback_origin))
                         .await
                         .unwrap_or_default();
                     let acceleration_records = client
-                        .list_records(
-                            &cfg.saas.saas_zone_id,
-                            None,
-                            Some(&cfg.saas.acceleration_hostname),
-                        )
+                        .list_records(&saas.saas_zone_id, None, Some(&saas.acceleration_hostname))
                         .await
                         .unwrap_or_default();
-                    let customer_records =
-                        match self.client_for_saved_zone(&cfg.saas.customer_zone_id).await {
-                            Ok(customer) => customer
-                                .list_records(
-                                    &cfg.saas.customer_zone_id,
-                                    None,
-                                    Some(&cfg.saas.public_hostname),
-                                )
-                                .await
-                                .unwrap_or_default(),
-                            Err(_) => Vec::new(),
-                        };
+                    let customer_records = match self
+                        .client_for_saved_zone(&saas.customer_zone_id)
+                        .await
+                    {
+                        Ok(customer) => customer
+                            .list_records(&saas.customer_zone_id, None, Some(&saas.public_hostname))
+                            .await
+                            .unwrap_or_default(),
+                        Err(_) => Vec::new(),
+                    };
                     let fallback_records_json = Self::records_json(&fallback_records, "fallback");
                     let customer_records_json = Self::records_json(&customer_records, "customer");
                     let acceleration_records_json =
@@ -714,31 +713,53 @@ impl SaasService {
                 }
             }
         }
-        let chain = if cfg.saas.public_hostname.is_empty() {
+        let chain = if saas.public_hostname.is_empty() {
             Vec::new()
         } else {
-            crate::speedtest::resolver::resolve_cname_chain(&self.http, &cfg.saas.public_hostname)
-                .await
+            crate::speedtest::resolver::resolve_cname_chain(&self.http, &saas.public_hostname).await
         };
         let tunnel = self.tunnel.status().await;
+        let domain_source = if is_current { "local" } else { "cloudflare" };
+        let phase = if is_current {
+            state.phase.clone()
+        } else {
+            match cloudflare
+                .pointer("/custom_hostname/status")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+            {
+                "active" => "active",
+                "pending" | "pending_validation" => "waiting_activation",
+                "blocked" | "moved" | "deleted" | "error" => "failed",
+                _ => "draft",
+            }
+            .to_string()
+        };
+        let verification = if is_current {
+            state.verification.clone()
+        } else {
+            None
+        };
         json!({
-            "enabled": cfg.saas.enabled,
-            "phase": state.phase,
-            "interrupted": state.interrupted,
+            "enabled": saas.enabled,
+            "domain_source": domain_source,
+            "synced_at": Utc::now(),
+            "phase": phase,
+            "interrupted": is_current && state.interrupted,
             "config": input,
             "zones": {
-                "saas": { "id": cfg.saas.saas_zone_id, "name": cfg.saas.saas_zone_name },
-                "customer": { "id": cfg.saas.customer_zone_id, "name": cfg.saas.customer_zone_name },
+                "saas": { "id": saas.saas_zone_id, "name": saas.saas_zone_name },
+                "customer": { "id": saas.customer_zone_id, "name": saas.customer_zone_name },
             },
             "chain": {
-                "public_hostname": cfg.saas.public_hostname,
-                "fallback_origin": cfg.saas.fallback_origin,
-                "acceleration_hostname": cfg.saas.acceleration_hostname,
-                "acceleration_mode": cfg.saas.acceleration_mode,
-                "preferred_target": cfg.saas.preferred_target,
-                "preferred_ips": cfg.saas.preferred_ips,
-                "tunnel_id": cfg.saas.tunnel_id,
-                "tunnel_name": cfg.saas.tunnel_name,
+                "public_hostname": saas.public_hostname,
+                "fallback_origin": saas.fallback_origin,
+                "acceleration_hostname": saas.acceleration_hostname,
+                "acceleration_mode": saas.acceleration_mode,
+                "preferred_target": saas.preferred_target,
+                "preferred_ips": saas.preferred_ips,
+                "tunnel_id": saas.tunnel_id,
+                "tunnel_name": saas.tunnel_name,
                 "public_cname_chain": chain,
             },
             "tunnel": {
@@ -748,8 +769,8 @@ impl SaasService {
                 "last_error": tunnel.last_error,
             },
             "cloudflare": cloudflare,
-            "verification": state.verification,
-            "verification_summary": state.verification.as_ref().map(|verification| json!({
+            "verification": verification,
+            "verification_summary": verification.as_ref().map(|verification| json!({
                 "ok": verification.ok,
                 "dns_ok": verification.dns.ok,
                 "tls_ok": verification.tls.ok,
@@ -760,18 +781,290 @@ impl SaasService {
                 "latency_ms": verification.http.latency_ms,
                 "checked_at": verification.checked_at,
             })),
-            "last_verified_at": cfg.saas.last_verified_at.or(state.last_verified_at),
-            "last_refresh_at": cfg.saas.last_refresh_at.or(state.last_refresh_at),
-            "next_refresh_at": if cfg.saas.enabled && cfg.saas.auto_refresh {
-                Self::next_refresh_at(&cfg.saas.refresh_cron)
+            "last_verified_at": if is_current { saas.last_verified_at.or(state.last_verified_at) } else { None },
+            "last_refresh_at": if is_current { saas.last_refresh_at.or(state.last_refresh_at) } else { None },
+            "next_refresh_at": if is_current && saas.enabled && saas.auto_refresh {
+                Self::next_refresh_at(&saas.refresh_cron)
             } else {
                 None
             },
-            "refresh_failures": state.refresh_failures,
-            "last_error": state.last_error,
-            "job": job,
-            "resources": state.resources,
+            "refresh_failures": if is_current { state.refresh_failures } else { 0 },
+            "last_error": if is_current { state.last_error } else { None },
+            "job": if is_current { job } else { None },
+            "resources": if is_current { json!(state.resources) } else { json!({}) },
         })
+    }
+
+    /// 列出当前 SaaS Zone 下已有的 Custom Hostname，供页面按域名切换查看。
+    pub async fn list_domains(&self) -> Value {
+        let cfg = self.config.snapshot().await;
+        let current = cfg
+            .saas
+            .public_hostname
+            .trim()
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let mut candidates: Vec<(String, String)> = Vec::new();
+        if !cfg.saas.saas_zone_id.trim().is_empty() {
+            candidates.push((
+                cfg.saas.saas_zone_id.clone(),
+                cfg.saas.saas_zone_name.clone(),
+            ));
+        }
+        for zone in cfg
+            .cloudflare
+            .zones
+            .iter()
+            .filter(|zone| zone.enabled)
+            .take(20)
+        {
+            if !candidates.iter().any(|(id, _)| id == &zone.id) {
+                candidates.push((zone.id.clone(), zone.name.clone()));
+            }
+        }
+        let mut detected_zone: Option<(String, String)> = None;
+        let mut domains: Vec<Value> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (zone_id, zone_name) in candidates {
+            let client = match self.client_for_saved_zone(&zone_id).await {
+                Ok(client) => client,
+                Err(err) => {
+                    errors.push(err.to_string());
+                    continue;
+                }
+            };
+            match client.list_custom_hostnames(&zone_id, None).await {
+                Ok(items) => {
+                    let has_items = !items.is_empty();
+                    if has_items && detected_zone.is_none() {
+                        detected_zone = Some((zone_id.clone(), zone_name.clone()));
+                    }
+                    for ch in items {
+                        let hostname = ch.hostname.trim_end_matches('.').to_ascii_lowercase();
+                        if hostname.is_empty() || !seen.insert(hostname.clone()) {
+                            continue;
+                        }
+                        let customer = cfg.zone_for_domain(&hostname);
+                        domains.push(json!({
+                            "hostname": hostname,
+                            "source": "cloudflare",
+                            "custom_hostname_id": ch.id,
+                            "status": ch.status,
+                            "ssl_status": ch.ssl.as_ref().map(|ssl| ssl.status.clone()),
+                            "ssl_method": ch.ssl.as_ref().map(|ssl| ssl.method.clone()),
+                            "customer_zone_id": customer.map(|zone| zone.id.clone()),
+                            "customer_zone_name": customer.map(|zone| zone.name.clone()),
+                            "current": ch.hostname.eq_ignore_ascii_case(&cfg.saas.public_hostname),
+                        }));
+                    }
+                    if has_items && !cfg.saas.saas_zone_id.trim().is_empty() {
+                        break;
+                    }
+                }
+                Err(err) => errors.push(err.to_string()),
+            }
+        }
+        if !current.is_empty()
+            && !domains
+                .iter()
+                .any(|item| item.get("hostname").and_then(Value::as_str) == Some(current.as_str()))
+        {
+            let customer = cfg.zone_for_domain(&current);
+            domains.push(json!({
+                "hostname": current,
+                "source": "local",
+                "custom_hostname_id": Value::Null,
+                "status": if cfg.saas.enabled { "not_created" } else { "disabled" },
+                "ssl_status": Value::Null,
+                "ssl_method": cfg.saas.ssl_method,
+                "customer_zone_id": customer.map(|zone| zone.id.clone()),
+                "customer_zone_name": customer.map(|zone| zone.name.clone()),
+                "current": true,
+            }));
+        }
+        domains.sort_by(|left, right| {
+            let left_current = left
+                .get("current")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let right_current = right
+                .get("current")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            right_current.cmp(&left_current).then_with(|| {
+                left.get("hostname")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .cmp(
+                        right
+                            .get("hostname")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default(),
+                    )
+            })
+        });
+        let detected = detected_zone.unwrap_or_else(|| {
+            (
+                cfg.saas.saas_zone_id.clone(),
+                cfg.saas.saas_zone_name.clone(),
+            )
+        });
+        errors.sort();
+        errors.dedup();
+        json!({
+            "saas_zone": { "id": detected.0, "name": detected.1 },
+            "current": current,
+            "domains": domains,
+            "error": if errors.is_empty() { Value::Null } else { json!(errors.join("；")) },
+            "synced_at": Utc::now(),
+        })
+    }
+
+    /// 在未保存 SaaS Zone 时，从 Cloudflare 现有 Custom Hostname 反查所属 Zone。
+    async fn find_saas_zone_for_hostname(
+        &self,
+        cfg: &AppConfig,
+        hostname: &str,
+        customer_zone_id: &str,
+    ) -> Option<(String, String)> {
+        for zone in cfg
+            .cloudflare
+            .zones
+            .iter()
+            .filter(|zone| zone.enabled && zone.id != customer_zone_id)
+            .take(20)
+        {
+            let Ok(client) = self.client_for_saved_zone(&zone.id).await else {
+                continue;
+            };
+            let Ok(items) = client.list_custom_hostnames(&zone.id, Some(hostname)).await else {
+                continue;
+            };
+            if items
+                .iter()
+                .any(|item| item.hostname.eq_ignore_ascii_case(hostname))
+            {
+                return Some((zone.id.clone(), zone.name.clone()));
+            }
+        }
+        None
+    }
+
+    /// 从 Cloudflare 现有资源反推一个域名的 SaaS 配置，供只读状态视图使用。
+    async fn synced_domain_config(&self, cfg: &AppConfig, hostname: &str) -> SaasConfig {
+        let hostname = hostname.trim().trim_end_matches('.').to_ascii_lowercase();
+        let mut saas = cfg.saas.clone();
+        saas.public_hostname = hostname.clone();
+        saas.enabled = false;
+        if let Some(customer) = cfg.zone_for_domain(&hostname) {
+            saas.customer_zone_id = customer.id.clone();
+            saas.customer_zone_name = customer.name.clone();
+        }
+        if saas.saas_zone_id.trim().is_empty() {
+            if let Some((zone_id, zone_name)) = self
+                .find_saas_zone_for_hostname(cfg, &hostname, &saas.customer_zone_id)
+                .await
+            {
+                saas.saas_zone_id = zone_id;
+                saas.saas_zone_name = zone_name;
+            } else if let Some(zone) = cfg
+                .cloudflare
+                .zones
+                .iter()
+                .find(|zone| zone.id != saas.customer_zone_id)
+                .or_else(|| cfg.cloudflare.zones.first())
+            {
+                saas.saas_zone_id = zone.id.clone();
+                saas.saas_zone_name = zone.name.clone();
+            }
+        }
+        if saas.saas_zone_name.trim().is_empty() {
+            saas.saas_zone_name = Self::zone_name(cfg, &saas.saas_zone_id);
+        }
+        if saas.saas_zone_id.trim().is_empty() {
+            return saas;
+        }
+        let Ok(saas_client) = self.client_for_saved_zone(&saas.saas_zone_id).await else {
+            return saas;
+        };
+        if let Ok(items) = saas_client
+            .list_custom_hostnames(&saas.saas_zone_id, Some(&hostname))
+            .await
+        {
+            if let Some(ch) = items
+                .into_iter()
+                .find(|item| item.hostname.eq_ignore_ascii_case(&hostname))
+            {
+                saas.enabled = true;
+                if let Some(method) = ch.ssl.as_ref().map(|ssl| ssl.method.clone()) {
+                    if method == "txt" || method == "http" {
+                        saas.ssl_method = method;
+                    }
+                }
+            }
+        }
+        if let Ok(Some(fallback)) = saas_client.get_fallback_origin(&saas.saas_zone_id).await {
+            if !fallback.origin.trim().is_empty() {
+                saas.fallback_origin = fallback.origin;
+            }
+        }
+        if saas.fallback_origin.trim().is_empty() {
+            let prefix = hostname.split('.').next().unwrap_or("app");
+            saas.fallback_origin = format!("{prefix}.{}", saas.saas_zone_name);
+        }
+        let customer_records = match self.client_for_saved_zone(&saas.customer_zone_id).await {
+            Ok(client) => client
+                .list_records(&saas.customer_zone_id, None, Some(&hostname))
+                .await
+                .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        if !customer_records.is_empty() {
+            saas.enabled = true;
+        }
+        if let Some(record) = customer_records
+            .iter()
+            .find(|record| record.record_type.eq_ignore_ascii_case("CNAME"))
+        {
+            let target = record.content.trim_end_matches('.').to_ascii_lowercase();
+            if !saas.saas_zone_name.is_empty()
+                && (target == saas.saas_zone_name
+                    || target.ends_with(&format!(".{}", saas.saas_zone_name)))
+            {
+                saas.acceleration_hostname = target;
+            }
+        }
+        if saas.acceleration_hostname.trim().is_empty()
+            || saas
+                .acceleration_hostname
+                .eq_ignore_ascii_case(&saas.fallback_origin)
+        {
+            saas.acceleration_hostname = format!("js.{}", saas.saas_zone_name);
+        }
+        if let Ok(records) = saas_client
+            .list_records(&saas.saas_zone_id, None, Some(&saas.acceleration_hostname))
+            .await
+        {
+            if let Some(record) = records
+                .iter()
+                .find(|record| record.record_type.eq_ignore_ascii_case("CNAME"))
+            {
+                saas.acceleration_mode = "cname".to_string();
+                saas.preferred_target = record.content.trim_end_matches('.').to_ascii_lowercase();
+            } else {
+                let ips: Vec<String> = records
+                    .iter()
+                    .filter(|record| record.record_type.eq_ignore_ascii_case("A"))
+                    .map(|record| record.content.clone())
+                    .collect();
+                if !ips.is_empty() {
+                    saas.acceleration_mode = "a".to_string();
+                    saas.preferred_ips = ips;
+                }
+            }
+        }
+        saas
     }
 
     fn records_json(records: &[crate::cloudflare_dns::client::CfRecord], role: &str) -> Vec<Value> {

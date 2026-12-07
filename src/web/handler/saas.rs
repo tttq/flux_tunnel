@@ -15,8 +15,24 @@ use crate::web::AppState;
 
 use crate::saas::types::SaasInput;
 
-pub async fn status(State(state): State<Arc<AppState>>) -> AppResult<impl IntoResponse> {
-    Ok(ok(state.saas.status_view().await))
+#[derive(Debug, Deserialize)]
+pub struct StatusQuery {
+    #[serde(default)]
+    pub hostname: Option<String>,
+}
+
+pub async fn status(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<StatusQuery>,
+) -> AppResult<impl IntoResponse> {
+    Ok(ok(state
+        .saas
+        .status_view_for(query.hostname.as_deref())
+        .await))
+}
+
+pub async fn domains(State(state): State<Arc<AppState>>) -> AppResult<impl IntoResponse> {
+    Ok(ok(state.saas.list_domains().await))
 }
 
 pub async fn get_config(State(state): State<Arc<AppState>>) -> AppResult<impl IntoResponse> {

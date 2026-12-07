@@ -4,6 +4,7 @@
 
   const CFT = window.CFT;
   const api = window.api;
+  let selectedSaasDomain = '';
 
   window.Views = window.Views || {};
 
@@ -249,13 +250,28 @@
   async function render(view) {
     let addressResult = null;
     let addressTesting = false;
-    const [status, history, cfgResp] = await Promise.all([
-      api.saas.status(),
+    let [status, history, cfgResp, domainsResp] = await Promise.all([
+      api.saas.status(selectedSaasDomain || undefined).catch(() => api.saas.status()),
       api.saas.history(30),
-      api.saas.config().catch(() => ({ config: {} }))
+      api.saas.config().catch(() => ({ config: {} })),
+      api.saas.domains().catch((error) => ({ domains: [], error: error.message }))
     ]);
-    const fullConfig = Object.assign({}, status.config || {}, cfgResp.config || {});
+    const domainItems = domainsResp.domains || [];
+    let activeDomain = selectedSaasDomain;
+    if (!activeDomain || !domainItems.some((item) => item.hostname === activeDomain)) {
+      activeDomain = (status.config && status.config.public_hostname) || domainsResp.current || (domainItems[0] && domainItems[0].hostname) || '';
+    }
+    if (activeDomain && (!status.config || status.config.public_hostname !== activeDomain)) {
+      try {
+        status = await api.saas.status(activeDomain);
+      } catch (error) {
+        // 保留默认状态，页面仍可展示本地配置。
+      }
+    }
+    selectedSaasDomain = activeDomain;
+    const fullConfig = Object.assign({}, cfgResp.config || {}, status.config || {});
     status.config = fullConfig;
+    const readonlyDomain = status.domain_source === 'cloudflare';
     const meta = phaseMeta(status.phase);
     const cf = status.cloudflare || {};
     const ch = cf.custom_hostname;
@@ -267,8 +283,40 @@
         ? '<div class="warning-banner" style="border-color:rgba(255,95,109,.28);background:var(--red-soft);color:var(--red);">' + CFT.icon('alert') + '<span>' + CFT.escape(status.last_error) + '</span></div>'
         : '');
     const cfError = cf.error ? '<div class="warning-banner">' + CFT.icon('alert') + '<span>Cloudflare 读取失败：' + CFT.escape(cf.error) + '</span></div>' : '';
+    const readonlyNotice = readonlyDomain
+      ? '<div class="warning-banner">' + CFT.icon('info') + '<span>当前查看的是 Cloudflare 上已有的 SaaS 配置，页面会自动同步 Custom Hostname、DNS 与回退源，但不会修改本地配置。切换回「本地配置」域名后可执行重新验证、刷新优选与回滚。</span></div>'
+      : '';
     const sslExpire = ch && ch.expires_on ? CFT.fmt.date(ch.expires_on) : '—';
     const hasAddressConfig = !!(fullConfig.public_hostname && fullConfig.fallback_origin && fullConfig.acceleration_hostname);
+    const historyCard = readonlyDomain ? '' :
+      '<div class="topcoat-card" style="margin-top:14px;"><div class="topcoat-card__body">' +
+        '<div class="section-title">操作历史 <span class="count">最近 ' + history.length + ' 条</span></div>' +
+        historyList(history) +
+      '</div></div>';
+    const viewDomains = domainItems.slice();
+    if (activeDomain && !viewDomains.some((item) => item.hostname === activeDomain)) {
+      viewDomains.unshift({ hostname: activeDomain, status: 'local', source: status.domain_source || 'local' });
+    }
+    const domainOptions = viewDomains.map(function (item) {
+      const badges = [];
+      if (item.status) badges.push(item.status);
+      if (item.ssl_status) badges.push('SSL ' + item.ssl_status);
+      if (item.current) badges.push('本地配置');
+      return '<option value="' + CFT.escape(item.hostname) + '"' + (item.hostname === activeDomain ? ' selected' : '') + '>' +
+        CFT.escape(item.hostname) + (badges.length ? ' · ' + CFT.escape(badges.join(' · ')) : '') + '</option>';
+    }).join('');
+    const domainBar = '<div class="topcoat-card saas-domain-bar"><div class="topcoat-card__body">' +
+      '<div class="saas-domain-bar__main"><div class="saas-domain-bar__label">' + CFT.icon('globe') + '<span>查看域名</span></div>' +
+        (domainOptions
+          ? '<select class="topcoat-select mono" id="saas-domain-select" aria-label="切换 SaaS 域名">' + domainOptions + '</select>'
+          : '<span class="muted fs-12">尚未发现可查看的 SaaS 域名</span>') +
+        '<button class="topcoat-button topcoat-button--sm" data-act="domain-sync" type="button">' + CFT.icon('refresh') + '同步状态</button>' +
+        (readonlyDomain ? '<span class="topcoat-badge topcoat-badge--info">Cloudflare 现有配置 · 只读</span>' : (activeDomain ? '<span class="topcoat-badge topcoat-badge--success">本地配置</span>' : '<span class="topcoat-badge topcoat-badge--muted">未配置</span>')) +
+      '</div>' +
+      '<div class="saas-domain-bar__meta">' +
+        (domainsResp.error ? 'Cloudflare 域名列表读取失败：' + CFT.escape(domainsResp.error) : (viewDomains.length ? '已自动读取 Cloudflare 现有 Custom Hostname / DNS / 回退源配置' : '尚未发现 Cloudflare 现有 SaaS 域名；完成一键配置后会自动同步')) +
+        (status.synced_at ? ' · 同步于 ' + CFT.escape(CFT.fmt.time(status.synced_at)) : '') +
+      '</div></div></div>';
 
     view.innerHTML =
       '<div class="page-header">' +
@@ -278,14 +326,14 @@
         '</div>' +
         '<div class="page-subtitle">Cloudflare for SaaS 回源 + 优选入口：先验证证书，再切流加速；内网穿透、测速与 DNS 更新保持独立。</div></div>' +
         '<div class="page-actions">' +
-          '<button class="topcoat-button topcoat-button--cta" data-act="wizard" type="button">' + CFT.icon('zap') + '一键配置</button>' +
-          '<button class="topcoat-button" data-act="verify" type="button">' + CFT.icon('shield') + '重新验证</button>' +
-          '<button class="topcoat-button" data-act="refresh" type="button" ' + (status.phase === 'active' ? '' : 'disabled') + '>' + CFT.icon('refresh') + '刷新优选</button>' +
+          '<button class="topcoat-button topcoat-button--cta" data-act="wizard" type="button"' + (readonlyDomain ? ' disabled title="切换到本地配置域名后可执行一键配置"' : '') + '>' + CFT.icon('zap') + '一键配置</button>' +
+          '<button class="topcoat-button" data-act="verify" type="button"' + (readonlyDomain ? ' disabled' : '') + '>' + CFT.icon('shield') + '重新验证</button>' +
+          '<button class="topcoat-button" data-act="refresh" type="button" ' + (readonlyDomain || status.phase !== 'active' ? 'disabled' : '') + '>' + CFT.icon('refresh') + '刷新优选</button>' +
           '<button class="topcoat-button" data-act="tokens" type="button">' + CFT.icon('key') + '账号凭证</button>' +
           '<button class="topcoat-button topcoat-button--ghost" data-act="diag" type="button">' + CFT.icon('download') + '诊断</button>' +
         '</div>' +
       '</div>' +
-      warning + cfError +
+      domainBar + warning + readonlyNotice + cfError +
       '<div class="topcoat-card" style="margin-top:14px;"><div class="topcoat-card__body">' +
         '<div class="section-title">加速链路 <span class="count">两阶段切换</span></div>' +
         chainDiagram(status) +
@@ -329,10 +377,7 @@
         recordTable('加速入口 · ' + (status.chain.acceleration_hostname || ''), cf.record_groups && cf.record_groups.acceleration, 'CNAME 优选域名或优选 IP（DNS only）') +
         recordTable('访问域名 · ' + (status.chain.public_hostname || ''), cf.record_groups && cf.record_groups.customer, '证书激活前指向回退源，激活后指向加速入口') +
       '</div></div>' +
-      '<div class="topcoat-card" style="margin-top:14px;"><div class="topcoat-card__body">' +
-        '<div class="section-title">操作历史 <span class="count">最近 ' + history.length + ' 条</span></div>' +
-        historyList(history) +
-      '</div></div>';
+      historyCard;
 
     const action = async (button, label, fn) => {
       CFT.setBusy(button, true, label);
@@ -346,6 +391,19 @@
     };
 
     view.querySelector('[data-act="wizard"]').onclick = () => openWizard().catch((error) => CFT.toast(error.message, 'error'));
+    const domainSelect = view.querySelector('#saas-domain-select');
+    if (domainSelect) {
+      domainSelect.onchange = () => {
+        selectedSaasDomain = domainSelect.value;
+        render(view).catch((error) => CFT.toast(error.message, 'error'));
+      };
+    }
+    const domainSync = view.querySelector('[data-act="domain-sync"]');
+    if (domainSync) {
+      domainSync.onclick = (event) => action(event.currentTarget, '同步中…', async () => {
+        await render(view);
+      });
+    }
 
     function paintAddressTest() {
       const card = view.querySelector('#saas-address-test-card');
@@ -564,6 +622,26 @@
       }).join('') + '</div>';
     }
 
+    function hostComposeHtml(hostname) {
+      if (!zones.length) return '';
+      const host = String(hostname || '').trim().toLowerCase().replace(/\.$/, '');
+      const matched = zoneForHostname(host);
+      const selected = matched || zones[0];
+      let prefix = '';
+      if (matched) {
+        const zoneName = String(matched.name || '').toLowerCase();
+        prefix = host === zoneName ? '@' : host.slice(0, -(zoneName.length + 1));
+      }
+      const options = zones.map(function (zone) {
+        return '<option value="' + CFT.escape(zone.id) + '"' + (zone.id === selected.id ? ' selected' : '') + '>' + CFT.escape(zone.name) + '</option>';
+      }).join('');
+      return '<div class="cf-host-compose saas-host-compose">' +
+        '<input class="topcoat-input mono" data-public-prefix value="' + CFT.escape(prefix) + '" placeholder="前缀，例如 oes" autocomplete="off" aria-label="公网域名前缀">' +
+        '<span class="cf-host-compose__dot">.</span>' +
+        '<select class="topcoat-select mono" data-public-zone aria-label="公网域名主域名">' + options + '</select>' +
+        '</div><div class="topcoat-hint">通过「前缀 + 主域名」自动拼接公网域名；也可以直接修改下方完整域名。</div>';
+    }
+
     function step1() {
       const detail = wizard.detail;
       const routes = (detail && detail.routes) || [];
@@ -594,7 +672,8 @@
                   return '<option value="' + CFT.escape(host) + '"' + (!showManual && host.toLowerCase() === currentHost ? ' selected' : '') + '>' + CFT.escape(host) + '</option>';
                 }).join('') + '</select>'
               : '') +
-            (showManual ? '<input class="topcoat-input mono" name="public_hostname" style="' + (hostnames.length ? 'margin-top:6px;' : '') + '" value="' + CFT.escape(wizard.form.public_hostname || '') + '" placeholder="例如 oes.777171.xyz">' : '')) +
+            (showManual ? '<input class="topcoat-input mono" name="public_hostname" style="' + (hostnames.length ? 'margin-top:6px;' : '') + '" value="' + CFT.escape(wizard.form.public_hostname || '') + '" placeholder="例如 oes.777171.xyz">' +
+              (zones.length ? '<div style="margin-top:8px;">' + hostComposeHtml(wizard.form.public_hostname) + '</div>' : '') : '')) +
           '<div class="section-note">' + (detail && detail.error ? CFT.escape(detail.error) : (hostnames.length ? '已从该 Tunnel 的 ingress 自动加载 ' + hostnames.length + ' 个域名；选择后会自动识别客户 Zone 并生成回退源/加速入口。' : '该 Tunnel 暂无根路径 ingress；可以手动输入，或开启下方自动补全。')) + '</div></div>' : '') +
         '<div class="topcoat-field form-span-2"><label class="topcoat-checkbox"><input type="checkbox" name="allow_ingress_write" ' + (wizard.form.allow_ingress_write ? 'checked' : '') + '><span class="topcoat-checkbox__box"></span><span>允许自动补全 Tunnel ingress（写入 Cloudflare 远程配置）</span></label>' +
           '<div class="section-note">默认关闭；仅在缺少公网主机名时使用。会保留 catch-all，失败自动恢复原 ingress 快照。</div></div>' +
@@ -622,7 +701,8 @@
           '<div class="section-note">由访问域名后缀匹配；访问域名必须位于该 Zone，且不能与 SaaS Zone 相同。</div></div>' +
         '<div class="topcoat-field form-span-2"><label class="topcoat-label">访问主机名</label>' +
           '<input class="topcoat-input mono" name="public_hostname" value="' + CFT.escape(wizard.form.public_hostname || '') + '" placeholder="oes.777171.xyz">' +
-          '<div class="section-note">来自 Tunnel ingress 的选择结果；也可以手动修改，修改后会重新识别客户 Zone。</div></div>' +
+          (zones.length ? '<div style="margin-top:8px;">' + hostComposeHtml(wizard.form.public_hostname) + '</div>' : '') +
+          '<div class="section-note">来自 Tunnel ingress 的选择结果；也可以按「前缀 + 主域名」自动拼接，修改后会重新识别客户 Zone。</div></div>' +
         '<div class="topcoat-field"><label class="topcoat-label">回退源主机名 <span class="topcoat-badge topcoat-badge--info">自动</span></label>' +
           '<div class="input-with-button"><input class="topcoat-input mono" name="fallback_origin" value="' + CFT.escape(wizard.form.fallback_origin || '') + '" placeholder="oes.e11.de5.net"><button class="topcoat-button topcoat-button--sm" data-wiz="auto-fallback" type="button">重新生成</button></div>' +
           '<div class="section-note">SaaS Zone 下，Proxied CNAME 到当前 Tunnel 的 cfargotunnel.com。</div></div>' +
@@ -827,6 +907,25 @@
               if (input) input.focus();
             }, 30);
           }
+        };
+      }
+      const publicPrefix = body.querySelector('[data-public-prefix]');
+      const publicZone = body.querySelector('[data-public-zone]');
+      if (publicPrefix && publicZone) {
+        const publicHost = body.querySelector('[name="public_hostname"]');
+        const composePublic = function () {
+          const zone = zones.find(function (item) { return item.id === publicZone.value; });
+          if (!zone || !publicHost) return;
+          let prefix = publicPrefix.value.trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+          if (prefix === '@') prefix = '';
+          publicHost.value = prefix ? prefix + '.' + zone.name : zone.name;
+        };
+        publicPrefix.oninput = composePublic;
+        publicZone.onchange = function () {
+          composePublic();
+          readForm();
+          deriveAutoConfig(true);
+          renderWizard();
         };
       }
       const publicInput = body.querySelector('[name="public_hostname"]');

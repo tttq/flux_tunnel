@@ -613,18 +613,64 @@
         }
       }
 
-      function openRouteModal(route) {
+      async function openRouteModal(route) {
         if (!cfUi.selectedId) {
           CFT.toast('请先选择一个 Tunnel', 'warn');
           return;
         }
         const editing = !!route;
+        const dnsData = await api.dns.domains().catch(function () { return null; });
+        const zones = (dnsData && dnsData.zones) || [];
+        const presets = ((dnsData && dnsData.domains) || []).filter(function (item) { return item && item.fqdn; });
+        const initialHost = route && route.hostname ? String(route.hostname).toLowerCase() : '';
+        function zoneFor(host) {
+          host = String(host || '').toLowerCase().replace(/\.$/, '');
+          return zones.filter(function (zone) {
+            const name = String(zone.name || '').toLowerCase();
+            return host === name || host.endsWith('.' + name);
+          }).sort(function (a, b) { return String(b.name).length - String(a.name).length; })[0] || null;
+        }
+        function prefixFor(host, zone) {
+          if (!zone) return '';
+          host = String(host || '').toLowerCase().replace(/\.$/, '');
+          const name = String(zone.name || '').toLowerCase();
+          if (host === name) return '@';
+          return host.slice(0, -(name.length + 1));
+        }
+        const initialZone = zoneFor(initialHost);
+        let initialPrefix = prefixFor(initialHost, initialZone);
+        let initialZoneId = initialZone ? initialZone.id : '';
+        if (!editing) {
+          const preset = presets.find(function (item) { return (item.record_name || '') !== '@'; }) || presets[0];
+          if (preset) {
+            initialPrefix = preset.record_name === '@' ? '@' : (preset.record_name || '');
+            initialZoneId = preset.zone_id || ((zoneFor(preset.fqdn) || {}).id || '');
+          } else if (zones.length) {
+            initialPrefix = 'app';
+            initialZoneId = zones[0].id;
+          }
+        }
+        const zoneOptions = '<option value="">手动输入完整域名</option>' + zones.map(function (zone) {
+          return '<option value="' + CFT.escape(zone.id) + '"' + (zone.id === initialZoneId ? ' selected' : '') + '>' + CFT.escape(zone.name) + '</option>';
+        }).join('');
+        const presetOptions = '<option value="">选择已配置域名自动带出</option>' + presets.map(function (item) {
+          return '<option value="' + CFT.escape(item.fqdn) + '">' + CFT.escape(item.fqdn) + (item.record_name && item.record_name !== '@' ? ' · 前缀 ' + CFT.escape(item.record_name) : '') + '</option>';
+        }).join('');
         const modal = CFT.modal({
           title: editing ? '编辑应用路由' : '新增应用路由',
           body: '<form id="cf-route-form" class="settings-form">' +
             '<div class="topcoat-field"><label class="topcoat-label">公网域名（hostname）</label>' +
-              '<input class="topcoat-input mono" name="hostname" value="' + CFT.escape(route && route.hostname ? route.hostname : '') + '" placeholder="app.example.com" autocomplete="off" required>' +
+              '<input class="topcoat-input mono" name="hostname" value="' + CFT.escape(initialHost) + '" placeholder="app.example.com" autocomplete="off" required>' +
               '<div class="topcoat-hint">客户访问的完整域名，必须已托管在当前 Cloudflare 账号。</div></div>' +
+            (zones.length ? '<div class="topcoat-field"><label class="topcoat-label">通过配置前缀自动拼接</label>' +
+              '<div class="cf-host-compose">' +
+                '<input class="topcoat-input mono" name="host_prefix" value="' + CFT.escape(initialPrefix) + '" placeholder="app" autocomplete="off" aria-label="域名前缀">' +
+                '<span class="cf-host-compose__dot">.</span>' +
+                '<select class="topcoat-select mono" name="host_zone" aria-label="主域名">' + zoneOptions + '</select>' +
+              '</div>' +
+              '<div class="cf-host-compose__preview" data-host-preview></div>' +
+              (presets.length ? '<div class="cf-host-preset"><label class="topcoat-label">从已配置域名自动带出</label><select class="topcoat-select" name="host_preset">' + presetOptions + '</select></div>' : '') +
+              '<div class="topcoat-hint">填写前缀并选择主域名，完整 hostname 会自动拼接；修改上方完整域名也会反推前缀。</div></div>' : '') +
             '<div class="topcoat-field"><label class="topcoat-label">路径（可选）</label>' +
               '<input class="topcoat-input mono" name="path" value="' + CFT.escape(route && route.path ? route.path : '') + '" placeholder="/ 或 /api/*" autocomplete="off">' +
               '<div class="topcoat-hint">留空或 / 表示该域名根路径；同域名可配置多条路径规则。</div></div>' +
@@ -640,13 +686,65 @@
         const form = modal.el.querySelector('#cf-route-form');
         const save = modal.el.querySelector('[data-act="save"]');
         const errorBox = modal.el.querySelector('[data-error]');
+        const hostInput = form.elements.hostname;
+        const prefixInput = form.elements.host_prefix;
+        const zoneSelect = form.elements.host_zone;
+        const presetSelect = form.elements.host_preset;
+        const preview = form.querySelector('[data-host-preview]');
+        function syncPreview() {
+          const zone = zoneSelect && zones.find(function (item) { return item.id === zoneSelect.value; });
+          const value = hostInput.value.trim().toLowerCase();
+          if (preview) {
+            preview.innerHTML = value
+              ? CFT.icon('route') + '<span>将写入 <span class="mono">' + CFT.escape(value) + '</span>' + (zone ? ' <span class="muted">· ' + CFT.escape(zone.name) + '</span>' : '') + '</span>'
+              : '<span class="muted">填写前缀或完整域名后预览</span>';
+          }
+        }
+        function composeHost() {
+          if (!prefixInput || !zoneSelect) return;
+          const zone = zones.find(function (item) { return item.id === zoneSelect.value; });
+          if (!zone) return;
+          let prefix = prefixInput.value.trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+          if (prefix === '@') prefix = '';
+          hostInput.value = prefix ? prefix + '.' + zone.name : zone.name;
+          syncPreview();
+        }
+        function parseHost() {
+          if (!prefixInput || !zoneSelect) return;
+          const host = hostInput.value.trim().toLowerCase().replace(/\.$/, '');
+          const zone = zoneFor(host);
+          zoneSelect.value = zone ? zone.id : '';
+          prefixInput.value = zone ? prefixFor(host, zone) : '';
+          syncPreview();
+        }
+        if (prefixInput) {
+          prefixInput.addEventListener('input', composeHost);
+          zoneSelect.addEventListener('change', composeHost);
+          hostInput.addEventListener('input', parseHost);
+          if (presetSelect) {
+            presetSelect.addEventListener('change', function () {
+              const preset = presets.find(function (item) { return item.fqdn === presetSelect.value; });
+              if (!preset) return;
+              hostInput.value = preset.fqdn;
+              parseHost();
+              presetSelect.value = '';
+            });
+          }
+        }
+        syncPreview();
+        if (!initialHost && prefixInput && zoneSelect && zoneSelect.value) composeHost();
         modal.el.querySelector('[data-act="cancel"]').onclick = modal.close;
         save.onclick = async () => {
-          const hostname = form.elements.hostname.value.trim();
+          const hostname = hostInput.value.trim().toLowerCase();
           const path = form.elements.path.value.trim();
           const service = form.elements.service.value.trim();
           if (!hostname || !service) {
             errorBox.textContent = '请填写公网域名和本地服务地址';
+            errorBox.classList.add('visible');
+            return;
+          }
+          if (!/^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(hostname)) {
+            errorBox.textContent = '公网域名格式不正确，例如 app.example.com';
             errorBox.classList.add('visible');
             return;
           }
@@ -672,7 +770,7 @@
             CFT.setBusy(save, false);
           }
         };
-        setTimeout(() => form.elements.hostname.focus(), 60);
+        setTimeout(() => (prefixInput || hostInput).focus(), 60);
       }
 
       async function deleteRoute(button, index) {
@@ -924,5 +1022,3 @@
     }
   };
 })();
-
-

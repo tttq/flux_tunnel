@@ -10,4 +10,4 @@ desktop_applaunchname=flux_tunnel.main
 service_port=8710
 checkport=true
 ctl_stop=true
-changelog=新增 Tunnel 应用路由直接增删改、SaaS 域名/Zone 自动推导与加速地址测试、域名路由跳点测试；凭证一次配置后跨页面复用；优化内网穿透工作台布局。
+changelog=修复 Tunnel 配置解析兼容 JSON 字符串/空配置；应用路由与 SaaS 支持前缀+主域名自动拼接；路由跳点移除节点测速并展示每一跳国家/城市与最小延迟；SaaS 支持按域名切换并自动同步 Cloudflare 现有配置。

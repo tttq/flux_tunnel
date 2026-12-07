@@ -216,13 +216,71 @@ fn validate_ingress_service(input: &str) -> AppResult<String> {
 }
 
 fn extract_tunnel_config(value: &Value) -> AppResult<Value> {
-    let candidate = value.get("config").unwrap_or(value);
+    let candidate = match value.get("config") {
+        Some(Value::Object(_)) => value
+            .get("config")
+            .cloned()
+            .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
+        Some(Value::String(raw)) => {
+            let raw = raw.trim();
+            if raw.is_empty() {
+                serde_json::json!({ "ingress": [] })
+            } else {
+                serde_json::from_str::<Value>(raw).map_err(|err| {
+                    AppError::upstream(format!(
+                        "Cloudflare 返回的隧道配置是 JSON 字符串但无法解析：{err}"
+                    ))
+                })?
+            }
+        }
+        Some(Value::Null) => {
+            if value.get("ingress").is_some() {
+                value.clone()
+            } else {
+                // 隧道尚未配置 ingress 时 API 可能返回 config:null；从空配置开始，
+                // 而不是把 account_id/config 等元数据当成配置写回。
+                serde_json::json!({ "ingress": [] })
+            }
+        }
+        Some(other) => {
+            return Err(AppError::upstream(format!(
+                "Cloudflare 返回的隧道配置类型异常（{}），已拒绝覆盖以免损坏配置",
+                json_type_name(other)
+            )))
+        }
+        None if value.is_string() => {
+            let raw = value.as_str().unwrap_or_default().trim();
+            serde_json::from_str::<Value>(raw).map_err(|err| {
+                AppError::upstream(format!(
+                    "Cloudflare 返回的隧道配置是 JSON 字符串但无法解析：{err}"
+                ))
+            })?
+        }
+        None => value.clone(),
+    };
     if candidate.as_object().is_none() {
         return Err(AppError::upstream(
             "Cloudflare 返回的隧道配置不是对象，已拒绝覆盖以免损坏配置",
         ));
     }
-    Ok(candidate.clone())
+    let mut candidate = candidate;
+    if candidate.get("ingress").is_none() {
+        if let Some(object) = candidate.as_object_mut() {
+            object.insert("ingress".to_string(), Value::Array(Vec::new()));
+        }
+    }
+    Ok(candidate)
+}
+
+fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
 }
 
 /// 将 Cloudflare `configurations` 响应转换为路由列表，兼容
@@ -1308,5 +1366,41 @@ mod tests {
         assert!(validate_ingress_service("ssh://127.0.0.1").is_err());
         assert!(validate_ingress_service("ftp://127.0.0.1:21").is_err());
         assert!(validate_ingress_service("127.0.0.1:8080").is_err());
+    }
+
+    #[test]
+    fn extracts_tunnel_config_from_object_string_and_null_shapes() {
+        let object = json!({
+            "config": {"ingress": [{"hostname": "app.example.com", "service": "http://127.0.0.1:8080"}]}
+        });
+        assert!(extract_tunnel_config(&object)
+            .unwrap()
+            .get("ingress")
+            .is_some());
+
+        let encoded = json!({
+            "config": "{\"ingress\":[{\"hostname\":\"ssh.example.com\",\"service\":\"ssh://127.0.0.1:22\"}]}"
+        });
+        let parsed = extract_tunnel_config(&encoded).unwrap();
+        assert_eq!(
+            parsed.pointer("/ingress/0/service").and_then(Value::as_str),
+            Some("ssh://127.0.0.1:22")
+        );
+
+        let null_config = json!({ "config": null, "ingress": [] });
+        assert!(extract_tunnel_config(&null_config)
+            .unwrap()
+            .get("ingress")
+            .is_some());
+
+        let empty_config = json!({ "config": null, "account_id": "x" });
+        assert_eq!(
+            extract_tunnel_config(&empty_config)
+                .unwrap()
+                .get("ingress")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(0)
+        );
     }
 }

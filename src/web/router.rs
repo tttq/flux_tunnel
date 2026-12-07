@@ -140,6 +140,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/tunnel/install", post(handler::tunnel::install))
         .route("/tunnel/binary", get(handler::tunnel::binary_info))
         .route("/saas/status", get(handler::saas::status))
+        .route("/saas/domains", get(handler::saas::domains))
         .route(
             "/saas/config",
             get(handler::saas::get_config).post(handler::saas::save_config),

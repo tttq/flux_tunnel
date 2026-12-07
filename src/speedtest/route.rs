@@ -1,10 +1,15 @@
 //! 域名路由跳点测试：调用系统路由追踪工具并解析每一跳。
 
+use std::collections::HashMap;
+use std::net::IpAddr;
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use futures::stream::{self, StreamExt};
 use serde::Serialize;
 use tokio::process::Command;
+use tokio::sync::Mutex;
 
 use crate::common::error::{AppError, AppResult};
 use crate::common::utils::normalize_domain;
@@ -14,8 +19,25 @@ pub struct RouteHop {
     pub ttl: usize,
     pub ip: Option<String>,
     pub latency_ms: Option<u64>,
+    /// 国家/地区名称，例如「中国」「美国」。
+    pub country: Option<String>,
+    /// 省/州名称。
+    pub region: Option<String>,
+    /// 城市名称。
+    pub city: Option<String>,
+    /// 可直接展示的地理位置描述；私网显示「局域网」。
+    pub location: Option<String>,
     pub raw: String,
 }
+
+#[derive(Debug, Clone)]
+struct GeoInfo {
+    country: Option<String>,
+    region: Option<String>,
+    city: Option<String>,
+}
+
+static GEO_CACHE: OnceLock<Mutex<HashMap<String, Option<GeoInfo>>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RouteTrace {
@@ -47,12 +69,13 @@ pub async fn trace_domain(domain: &str) -> AppResult<RouteTrace> {
         })
         .unwrap_or_default();
 
-    let (tool, raw, hops, reached) = match run_traceroute(&domain, &target_ips).await {
+    let (tool, raw, mut hops, reached) = match run_traceroute(&domain, &target_ips).await {
         Ok(result) => result,
         Err(_) => run_ping_ttl(&domain, &target_ips)
             .await
             .map_err(|err| AppError::upstream(format!("路由跳点测试失败：{err}")))?,
     };
+    enrich_hop_locations(&mut hops).await;
     let ok = !hops.is_empty() && hops.iter().any(|hop| hop.ip.is_some());
     let message = if reached {
         format!(
@@ -162,6 +185,10 @@ async fn run_ping_ttl(
             ttl,
             ip: ip.clone(),
             latency_ms: find_latency_ms(&text),
+            country: None,
+            region: None,
+            city: None,
+            location: None,
             raw: truncate(line, 500),
         });
         let reached = ip
@@ -205,6 +232,10 @@ fn parse_trace_output(raw: &str) -> Vec<RouteHop> {
             ttl,
             ip,
             latency_ms: find_latency_ms(rest),
+            country: None,
+            region: None,
+            city: None,
+            location: None,
             raw: truncate(trimmed, 500),
         });
     }
@@ -226,6 +257,7 @@ fn find_ipv4(text: &str) -> Option<String> {
 
 fn find_latency_ms(text: &str) -> Option<u64> {
     let tokens: Vec<&str> = text.split_whitespace().collect();
+    let mut values = Vec::new();
     for pair in tokens.windows(2) {
         if !pair[1].eq_ignore_ascii_case("ms") {
             continue;
@@ -233,11 +265,148 @@ fn find_latency_ms(text: &str) -> Option<u64> {
         let value = pair[0].trim_matches(|ch: char| !ch.is_ascii_digit());
         if let Ok(ms) = value.parse::<u64>() {
             if ms <= 60_000 {
-                return Some(ms);
+                values.push(ms);
             }
         }
     }
-    None
+    values.into_iter().min()
+}
+
+/// 并发查询公网跳点的国家/城市信息；私网地址直接标记为局域网。
+async fn enrich_hop_locations(hops: &mut [RouteHop]) {
+    let jobs: Vec<(usize, String)> = hops
+        .iter()
+        .enumerate()
+        .filter_map(|(index, hop)| {
+            let ip = hop.ip.clone()?;
+            if is_private_ip(&ip) {
+                Some((index, format!("local:{ip}")))
+            } else {
+                Some((index, ip))
+            }
+        })
+        .collect();
+    if jobs.is_empty() {
+        return;
+    }
+    let results = stream::iter(jobs)
+        .map(|(index, token)| async move {
+            if let Some(ip) = token.strip_prefix("local:") {
+                return (
+                    index,
+                    Some(GeoInfo {
+                        country: None,
+                        region: None,
+                        city: None,
+                    }),
+                    ip.to_string(),
+                );
+            }
+            let info = lookup_ip_location(&token).await;
+            (index, info, token)
+        })
+        .buffer_unordered(4)
+        .collect::<Vec<_>>()
+        .await;
+    for (index, info, ip) in results {
+        let Some(hop) = hops.get_mut(index) else {
+            continue;
+        };
+        if ip.starts_with("local:") || is_private_ip(&ip) {
+            hop.location = Some("局域网".to_string());
+            continue;
+        }
+        if let Some(info) = info {
+            let mut parts = Vec::new();
+            if let Some(country) = info.country.as_deref().filter(|value| !value.is_empty()) {
+                parts.push(country.to_string());
+            }
+            if let Some(region) = info.region.as_deref().filter(|value| !value.is_empty()) {
+                if !parts.iter().any(|part| part == region) {
+                    parts.push(region.to_string());
+                }
+            }
+            if let Some(city) = info.city.as_deref().filter(|value| !value.is_empty()) {
+                if !parts.iter().any(|part| part == city) {
+                    parts.push(city.to_string());
+                }
+            }
+            hop.country = info.country;
+            hop.region = info.region;
+            hop.city = info.city;
+            hop.location = if parts.is_empty() {
+                Some("未知".to_string())
+            } else {
+                Some(parts.join(" · "))
+            };
+        } else {
+            hop.location = Some("未知".to_string());
+        }
+    }
+}
+
+async fn lookup_ip_location(ip: &str) -> Option<GeoInfo> {
+    let cache = GEO_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(cached) = cache.lock().await.get(ip).cloned() {
+        return cached;
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .user_agent("flux_tunnel/route-trace")
+        .build()
+        .ok()?;
+    let response = client
+        .get(format!("https://ipwho.is/{ip}"))
+        .query(&[("lang", "zh-CN")])
+        .send()
+        .await
+        .ok()?;
+    let value = response.json::<serde_json::Value>().await.ok()?;
+    let info = if value.get("success").and_then(serde_json::Value::as_bool) == Some(true) {
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        };
+        Some(GeoInfo {
+            country: text("country"),
+            region: text("region"),
+            city: text("city"),
+        })
+    } else {
+        None
+    };
+    cache.lock().await.insert(ip.to_string(), info.clone());
+    info
+}
+
+fn is_private_ip(value: &str) -> bool {
+    let Ok(ip) = value.parse::<IpAddr>() else {
+        return false;
+    };
+    match ip {
+        IpAddr::V4(ip) => {
+            ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_broadcast()
+                || ip.is_unspecified()
+                || ip.octets()[0] == 0
+                || (ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]))
+                || (ip.octets()[0] == 198 && (18..20).contains(&ip.octets()[1]))
+                || ip.is_documentation()
+        }
+        IpAddr::V6(ip) => {
+            let octets = ip.octets();
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || (octets[0] & 0xfe) == 0xfc
+                || (octets[0] == 0xfe && (octets[1] & 0xc0) == 0x80)
+        }
+    }
 }
 
 fn truncate(value: &str, limit: usize) -> String {
@@ -261,6 +430,18 @@ mod tests {
         assert_eq!(hops[0].latency_ms, Some(1));
         assert_eq!(hops[1].ip, None);
         assert_eq!(hops[2].ip.as_deref(), Some("104.16.0.1"));
+    }
+
+    #[test]
+    fn uses_minimum_rtt_when_trace_line_has_multiple_probes() {
+        assert_eq!(
+            find_latency_ms("  3    18 ms    12 ms    15 ms  104.16.0.1"),
+            Some(12)
+        );
+        assert_eq!(
+            find_latency_ms("  4     *        *        *     请求超时。"),
+            None
+        );
     }
 
     #[test]

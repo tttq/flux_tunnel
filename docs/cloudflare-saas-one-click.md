@@ -1938,7 +1938,8 @@ pub struct SaasChange {
 | POST | `/api/saas/preflight`        | 只读预检                          | 同步        |
 | POST | `/api/saas/plan`             | 生成变更计划 + plan\_hash           | 同步        |
 | POST | `/api/saas/apply`            | 开始一键配置                        | 异步        |
-| GET  | `/api/saas/status`           | 当前链路状态                        | 同步        |
+| GET  | `/api/saas/status`           | 当前链路状态；`?hostname=` 查看指定域名 | 同步        |
+| GET  | `/api/saas/domains`          | 列出 Cloudflare 现有 SaaS 域名 | 同步        |
 | GET  | `/api/saas/jobs/{id}`        | 任务进度                          | 同步        |
 | POST | `/api/saas/jobs/{id}/cancel` | 取消任务（仅在阶段之间生效）                | 同步        |
 | POST | `/api/saas/verify`           | 手动端到端验证                       | 异步 / 同步可选 |
@@ -2080,7 +2081,7 @@ pub struct SaasChange {
 
 #### `GET /api/saas/status`
 
-返回链路各节点的实时状态：
+返回链路各节点的实时状态。可附加 `?hostname=app.example.com` 查看 Cloudflare 上已有域名的只读同步视图；不传时返回本地当前配置。只读视图会额外返回 `domain_source: "cloudflare"` 与 `synced_at`。
 
 
 
