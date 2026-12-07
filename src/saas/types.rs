@@ -236,6 +236,8 @@ pub struct AddressTestItem {
     pub http_latency_ms: Option<u64>,
     pub latency_ms: Option<u64>,
     pub message: String,
+    /// 该主机名会由本次配置自动创建（例如加速入口），执行前解析失败不算异常。
+    pub expected_pending: bool,
 }
 
 /// SaaS 加速地址组自动测试结果。
@@ -245,6 +247,7 @@ pub struct AddressTestResult {
     pub checked_at: DateTime<Utc>,
     pub items: Vec<AddressTestItem>,
     pub warnings: Vec<String>,
+    pub suggested_preferred_target: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

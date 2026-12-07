@@ -1043,6 +1043,7 @@ body.setup-open { overflow: hidden; }
 .saas-address-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
 .saas-address-item { border: 1px solid var(--border); border-radius: 8px; padding: 8px 9px; background: var(--panel); }
 .saas-address-item--ok { border-color: rgba(74, 222, 128, .22); }
+.saas-address-item--pending { border-color: rgba(250, 204, 21, .28); }
 .saas-address-item--bad { border-color: rgba(255, 95, 109, .28); }
 .saas-address-item__head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; }
 .saas-address-item__head strong { color: var(--text); font-weight: 600; }
@@ -1050,6 +1051,9 @@ body.setup-open { overflow: hidden; }
 .saas-address-warnings { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; color: var(--yellow); font-size: 10.5px; }
 .saas-address-warnings > div { display: flex; gap: 6px; align-items: flex-start; }
 .saas-address-warnings svg { width: 12px; height: 12px; flex: 0 0 auto; margin-top: 1px; }
+.saas-address-fix { margin-top: 8px; display: flex; justify-content: flex-end; }
+.saas-address-fix .topcoat-button { max-width: 100%; }
+.saas-address-fix .topcoat-button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .saas-address-review { margin-top: 10px; }
 @media (max-width: 720px) { .saas-address-grid { grid-template-columns: 1fr; } }
 

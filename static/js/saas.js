@@ -660,11 +660,13 @@
 
     function autoPreferredTarget() {
       const candidates = preferredCandidates();
-      return candidates.length ? candidates[0].host : 'www.visa.cn';
+      return candidates.length ? candidates[0].host : 'www.cloudflare.com';
     }
 
     deriveAutoConfig(false);
-    if (form.acceleration_mode === 'cname' && !String(form.preferred_target || '').trim()) {
+    if (form.acceleration_mode === 'cname' &&
+        (!String(form.preferred_target || '').trim() || String(form.preferred_target).toLowerCase() === 'www.visa.cn')) {
+      // 旧版本把 www.visa.cn 当作默认值；它不是稳定的 Cloudflare CNAME 目标，自动迁移。
       form.preferred_target = autoPreferredTarget();
     }
 
@@ -811,17 +813,25 @@
       if (wizard.addressTesting) return CFT.loading('正在解析并测试加速地址…');
       if (!result) return '<div class="section-note">测试会并发检查访问域名、回退源、加速入口与优选目标的 DNS、Cloudflare 边缘和 HTTPS 响应。</div>';
       return '<div class="saas-address-grid">' + (result.items || []).map(function (item) {
-        const tone = item.dns_ok && item.cloudflare ? 'ok' : 'bad';
+        const pending = !!item.expected_pending || (item.role === 'preferred' && (!item.dns_ok || !item.cloudflare));
+        const tone = pending ? 'pending' : (item.dns_ok && item.cloudflare ? 'ok' : 'bad');
+        const badge = pending
+          ? (item.role === 'acceleration' ? '待创建' : '待确认')
+          : (tone === 'ok' ? 'CF 边缘' : '异常');
         const http = item.http_status ? 'HTTP ' + item.http_status : (item.http_ok ? 'HTTPS 可达' : '未探测');
         return '<div class="saas-address-item saas-address-item--' + tone + '">' +
           '<div class="saas-address-item__head"><strong>' + CFT.escape(item.label) + '</strong>' +
             '<span class="mono fs-11">' + CFT.escape(item.hostname) + '</span>' +
-            '<span class="topcoat-badge topcoat-badge--' + (tone === 'ok' ? 'success' : 'danger') + '">' + (tone === 'ok' ? 'CF 边缘' : '异常') + '</span></div>' +
+            '<span class="topcoat-badge topcoat-badge--' + (tone === 'ok' ? 'success' : tone === 'pending' ? 'warn' : 'danger') + '">' + CFT.escape(badge) + '</span></div>' +
           '<div class="saas-address-item__meta"><span>' + CFT.escape(item.dns_ok ? (item.dns_ips || []).join(', ') : item.message) + '</span></div>' +
           '<div class="saas-address-item__meta"><span>' + CFT.escape(http) + (item.latency_ms ? ' · ' + item.latency_ms + ' ms' : '') + '</span></div>' +
           '</div>';
       }).join('') + '</div>' +
-        (result.warnings && result.warnings.length ? '<div class="saas-address-warnings">' + result.warnings.map(function (warning) { return '<div>' + CFT.icon('alert') + '<span>' + CFT.escape(warning) + '</span></div>'; }).join('') + '</div>' : '');
+        (result.warnings && result.warnings.length ? '<div class="saas-address-warnings">' + result.warnings.map(function (warning) { return '<div>' + CFT.icon('alert') + '<span>' + CFT.escape(warning) + '</span></div>'; }).join('') + '</div>' : '') +
+        (result.suggested_preferred_target
+          ? '<div class="saas-address-fix"><button class="topcoat-button topcoat-button--sm" data-wiz="fix-preferred" type="button">' +
+            CFT.icon('zap') + '使用自动验证的优选域名：' + CFT.escape(result.suggested_preferred_target) + '</button></div>'
+          : '');
     }
 
     function addressTestPanel() {
@@ -856,7 +866,7 @@
             '<option value="http" ' + (wizard.form.ssl_method === 'http' ? 'selected' : '') + '>HTTP</option>' +
           '</select><div class="section-note">TXT 名称与值以 Custom Hostname 详情接口返回为准，不猜测。</div></div>' +
         '<div class="topcoat-field form-span-2" data-mode="cname" style="' + (isA ? 'display:none;' : '') + '"><label class="topcoat-label">优选域名（CNAME 目标） <span class="topcoat-badge topcoat-badge--info">自动</span></label>' +
-          '<div class="input-with-button"><input class="topcoat-input mono" name="preferred_target" value="' + CFT.escape(wizard.form.preferred_target || '') + '" placeholder="例如 www.visa.cn"><button class="topcoat-button topcoat-button--sm" data-wiz="auto-preferred" type="button">自动选择</button></div>' +
+          '<div class="input-with-button"><input class="topcoat-input mono" name="preferred_target" value="' + CFT.escape(wizard.form.preferred_target || '') + '" placeholder="例如 www.cloudflare.com"><button class="topcoat-button topcoat-button--sm" data-wiz="auto-preferred" type="button">自动选择</button></div>' +
           (preferredOptions ? '<select class="topcoat-select" name="preferred_target_pick" style="margin-top:8px;"><option value="">从最近测速结果选择…</option>' + preferredOptions + '</select>' : '') +
           '<div class="section-note">默认按最近测速延迟 / 稳定性自动选择，可直接修改；必须是域名，不能是 IP。</div></div>' +
         '<div class="form-span-2" data-mode="a" style="' + (isA ? '' : 'display:none;') + '"><div class="form-grid">' +
@@ -1071,6 +1081,18 @@
       CFT.$$('[data-wiz="test-addresses"]', body).forEach((button) => {
         button.onclick = () => { runAddressTest(); };
       });
+      const fixPreferred = body.querySelector('[data-wiz="fix-preferred"]');
+      if (fixPreferred) {
+        fixPreferred.onclick = () => {
+          const target = wizard.addressTest && wizard.addressTest.suggested_preferred_target;
+          if (!target) return;
+          readForm();
+          wizard.form.preferred_target = target;
+          wizard.addressTest = null;
+          renderWizard();
+          runAddressTest();
+        };
+      }
       const allow = body.querySelector('[name="allow_ingress_write"]');
       if (allow) {
         allow.onchange = () => {
@@ -1086,7 +1108,7 @@
         };
       }
       const preflightButton = body.querySelector('[data-wiz="preflight"]');
-      if (preflightButton) preflightButton.onclick = runPreflight;
+      if (preflightButton) preflightButton.onclick = () => runPreflight(preflightButton);
       const confirm = body.querySelector('[data-wiz="confirm"]');
       if (confirm) confirm.onchange = () => {
         wizard.confirmed = confirm.checked;
@@ -1119,13 +1141,16 @@
       }
     }
 
-    async function runPreflight() {
+    async function runPreflight(button) {
+      if (wizard.preflightRunning) return;
       readForm();
+      wizard.preflightRunning = true;
       wizard.busy = true;
       wizard.confirmed = false;
       wizard.preflight = null;
       wizard.plan = null;
-      renderWizard();
+      const actionButton = button || body.querySelector('[data-wiz="preflight"]');
+      CFT.setBusy(actionButton, true, '预检中…');
       try {
         const preflight = await api.saas.preflight(wizard.form);
         wizard.preflight = preflight;
@@ -1144,6 +1169,7 @@
         CFT.toast(error.message, 'error', 7000);
       } finally {
         wizard.busy = false;
+        wizard.preflightRunning = false;
         renderWizard();
       }
     }
@@ -1159,6 +1185,7 @@
       }
       wizard.busy = true;
       next.disabled = true;
+      CFT.setBusy(execButton, true, '执行中…');
       renderWizard();
       try {
         const result = await api.saas.apply({
@@ -1171,6 +1198,7 @@
       } catch (error) {
         CFT.toast(error.message, 'error', 8000);
         wizard.busy = false;
+        CFT.setBusy(execButton, false);
         renderWizard();
       }
     }

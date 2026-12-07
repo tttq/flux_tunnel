@@ -242,6 +242,8 @@
   CFT.setBusy = function (button, busy, label) {
     if (!button) return;
     if (busy) {
+      // 显式 busy 由调用方负责结束，取消通用点击反馈的自动收尾，避免抢状态。
+      delete button.dataset.autoBusy;
       if (!button.dataset.originalHtml) button.dataset.originalHtml = button.innerHTML;
       button.dataset.originalDisabled = button.disabled ? '1' : '';
       button.classList.add('topcoat-button--loading');
@@ -334,6 +336,71 @@
     if (status.desired_running) return { label: '重连中', tone: 'warn', dot: 'topcoat-status-dot--warn' };
     return { label: '已停止', tone: 'muted', dot: '' };
   };
+
+  /* ---------------- 按钮点击反馈 / 网络活动 ---------------- */
+  (function initButtonFeedback() {
+    if (!window.fetch || window.__cftFetchInstrumented) return;
+    window.__cftFetchInstrumented = true;
+    let inflight = 0;
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = function () {
+      const args = arguments;
+      inflight += 1;
+      document.dispatchEvent(new Event('cft:fetch-start'));
+      let request;
+      try {
+        request = nativeFetch.apply(window, args);
+      } catch (error) {
+        inflight = Math.max(0, inflight - 1);
+        if (inflight === 0) document.dispatchEvent(new Event('cft:fetch-idle'));
+        throw error;
+      }
+      return request.finally(() => {
+        inflight = Math.max(0, inflight - 1);
+        if (inflight === 0) document.dispatchEvent(new Event('cft:fetch-idle'));
+      });
+    };
+
+    document.addEventListener('click', function (event) {
+      const button = event.target && event.target.closest ? event.target.closest('button') : null;
+      if (!button || button.disabled || button.dataset.autoBusy === '1') return;
+      if (button.matches('.topcoat-modal__close, .topcoat-toast__close, [data-no-auto-busy]')) return;
+      // 显式 setBusy 的按钮会自己管理状态；这里只兜底没有加载反馈的按钮。
+      if (button.dataset.originalHtml) return;
+
+      const baseInflight = inflight;
+      const startedAt = Date.now();
+      let sawFetch = false;
+      button.dataset.autoBusy = '1';
+      button.classList.add('topcoat-button--loading');
+      button.setAttribute('aria-busy', 'true');
+
+      const finish = function () {
+        if (button.dataset.autoBusy !== '1') return;
+        delete button.dataset.autoBusy;
+        button.classList.remove('topcoat-button--loading');
+        button.removeAttribute('aria-busy');
+      };
+
+      const timer = setInterval(function () {
+        if (inflight > baseInflight) sawFetch = true;
+        if (sawFetch && inflight <= baseInflight) {
+          clearInterval(timer);
+          setTimeout(finish, 120);
+          return;
+        }
+        if (!sawFetch && Date.now() - startedAt > 450) {
+          clearInterval(timer);
+          finish();
+          return;
+        }
+        if (Date.now() - startedAt > 20000) {
+          clearInterval(timer);
+          finish();
+        }
+      }, 100);
+    }, true);
+  })();
 
   /* ---------------- theme ---------------- */
   const THEME_KEY = 'cft-theme';

@@ -12,7 +12,7 @@ use crate::speedtest::resolver;
 use super::types::{SaasInput, SaasIssue, SaasPlan, SaasPlanStep, SaasPreflight};
 use super::{sanitize_input, SaasService};
 
-const DEFAULT_PREFERRED_TARGETS: &[&str] = &["www.visa.cn", "www.cloudflare.com"];
+const DEFAULT_PREFERRED_TARGETS: &[&str] = &["www.cloudflare.com", "cf.090227.xyz"];
 
 fn under_zone(host: &str, zone: &str) -> bool {
     let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
@@ -22,7 +22,7 @@ fn under_zone(host: &str, zone: &str) -> bool {
 
 /// 未填写优选域名时，优先使用最近测速结果中延迟最低、节点最稳定的域名；
 /// 没有测速数据时回退到内置的公共 Cloudflare 域名，用户仍可在界面修改。
-async fn auto_preferred_target(
+pub(crate) async fn auto_preferred_target(
     service: &SaasService,
     input: &SaasInput,
 ) -> Option<(String, String)> {
@@ -81,18 +81,36 @@ async fn auto_preferred_target(
             .then_with(|| b.2.cmp(&a.2))
             .then_with(|| a.0.cmp(&b.0))
     });
-    if let Some((host, score, nodes, loss)) = candidates.into_iter().next() {
-        return Some((
-            host,
-            format!(
-                "（测速评分 {score:.0} ms，{nodes} 个节点，平均丢包 {:.1}%）",
-                loss * 100.0
-            ),
-        ));
+    for (host, score, nodes, loss) in candidates.into_iter().take(3) {
+        if resolves_to_cloudflare(service, &host).await {
+            return Some((
+                host,
+                format!(
+                    "（测速评分 {score:.0} ms，{nodes} 个节点，平均丢包 {:.1}%）",
+                    loss * 100.0
+                ),
+            ));
+        }
     }
-    DEFAULT_PREFERRED_TARGETS
-        .first()
-        .map(|target| (target.to_string(), "（内置默认，可手动修改）".to_string()))
+    // 没有可用的测速结果时依次验证内置默认域，避免默认值本身解析不到 Cloudflare。
+    for target in DEFAULT_PREFERRED_TARGETS {
+        if resolves_to_cloudflare(service, target).await {
+            return Some((target.to_string(), "（内置默认，可手动修改）".to_string()));
+        }
+    }
+    DEFAULT_PREFERRED_TARGETS.first().map(|target| {
+        (
+            target.to_string(),
+            "（内置默认，未能验证，可手动修改）".to_string(),
+        )
+    })
+}
+
+async fn resolves_to_cloudflare(service: &SaasService, host: &str) -> bool {
+    resolver::resolve_domain(&service.http, host, false)
+        .await
+        .map(|ips| ips.iter().any(resolver::is_cloudflare_ip))
+        .unwrap_or(false)
 }
 
 pub async fn run_preflight(service: &SaasService, input: &SaasInput) -> AppResult<SaasPreflight> {

@@ -62,9 +62,15 @@ pub async fn run_address_tests(
     let futures = probes
         .into_iter()
         .map(|probe| probe_one(&service.http, probe));
-    let items: Vec<AddressTestItem> = join_all(futures).await;
+    let mut items: Vec<AddressTestItem> = join_all(futures).await;
     let mut warnings = Vec::new();
-    for item in &items {
+    for item in &mut items {
+        if item.role == "acceleration" && !item.dns_ok {
+            // 加速入口是本次执行要创建的记录，首次配置前解析不到是正常状态。
+            item.expected_pending = true;
+            item.message = format!("{}；执行配置时会自动创建该加速入口", item.message);
+            continue;
+        }
         if !item.dns_ok {
             warnings.push(format!("{}：{}", item.label, item.message));
         } else if !item.cloudflare {
@@ -81,15 +87,30 @@ pub async fn run_address_tests(
             ));
         }
     }
+    let preferred_invalid = items
+        .iter()
+        .any(|item| item.role == "preferred" && (!item.dns_ok || !item.cloudflare));
+    let suggested_preferred_target = if preferred_invalid {
+        super::preflight::auto_preferred_target(service, &input)
+            .await
+            .map(|(host, _)| host)
+            .filter(|host| !host.eq_ignore_ascii_case(&input.preferred_target))
+    } else {
+        None
+    };
+    if let Some(target) = &suggested_preferred_target {
+        warnings.push(format!("可改用自动验证可用的优选域名：{target}"));
+    }
     let critical_ok = items
         .iter()
-        .filter(|item| item.role != "preferred")
+        .filter(|item| item.role != "preferred" && !item.expected_pending)
         .all(|item| item.dns_ok && item.cloudflare);
     Ok(AddressTestResult {
         ok: critical_ok,
         checked_at,
         items,
         warnings,
+        suggested_preferred_target,
     })
 }
 
@@ -159,6 +180,7 @@ async fn probe_one(http: &Client, probe: Probe) -> AddressTestItem {
         http_latency_ms: http_latency,
         latency_ms: http_latency.or(Some(dns_latency)),
         message,
+        expected_pending: false,
     }
 }
 
