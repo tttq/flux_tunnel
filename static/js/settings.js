@@ -157,7 +157,7 @@
                 '<div class="topcoat-card__body settings-form">' +
                   '<div class="form-grid">' +
                     field('主题', select('theme', ui.theme || 'dark', [{ value: 'dark', label: '深色（默认）' }, { value: 'light', label: '浅色' }]), '切换后立即生效，并保存为默认主题') +
-                    field('当前版本', '<input class="topcoat-text-input" value="v' + CFT.escape(config.version || '1.2.0') + '" readonly>') +
+                    field('当前版本', '<input class="topcoat-text-input" value="v' + CFT.escape(config.version || '1.2.1') + '" readonly>') +
                   '</div>' +
                   '<div class="safety-note">' + CFT.icon('info') + '<span>控制台为 Topcoat 风格轻量页面，全部静态资源本地托管，不依赖外部 CDN 与字体，可在内网离线使用。</span></div>' +
                 '</div>' +
@@ -354,7 +354,7 @@
             '</div>' +
           '</div>';
 
-        root.querySelector('#settings-version').textContent = 'v' + (config.version || '1.2.0');
+        root.querySelector('#settings-version').textContent = 'v' + (config.version || '1.2.1');
         bindThemePreview();
         const managed = !!(state.runtime && state.runtime.service_managed);
         const autostartInput = root.querySelector('input[name="runtime_autostart"]');
@@ -527,11 +527,15 @@
         if (form.id === 'form-runtime') {
           CFT.setBusy(submitter, true, '保存中…');
           try {
-            const result = await api.runtime.update({
+            const payload = {
               background: checked(form, 'runtime_background'),
-              autostart: checked(form, 'runtime_autostart'),
               open_browser: checked(form, 'runtime_open_browser')
-            });
+            };
+            // 服务托管时开机自启由 Docker/systemd/fnOS 管理，不能把禁用开关的值提交给后端。
+            if (!(state.runtime && state.runtime.service_managed)) {
+              payload.autostart = checked(form, 'runtime_autostart');
+            }
+            const result = await api.runtime.update(payload);
             if (result.status) {
               state.runtime = result.status;
               state.config.runtime = {
@@ -725,5 +729,3 @@
     }
   };
 })();
-
-
