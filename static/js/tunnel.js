@@ -159,6 +159,7 @@
             : '') +
         '</div>' +
         '<div class="cf-workspace-actions">' +
+          '<button class="topcoat-button topcoat-button--ghost topcoat-button--sm" data-act="cf-dns-repair" type="button"' + (cfUi.busy ? ' disabled' : '') + '>' + CFT.icon('shield') + '检查/修复 CNAME</button>' +
           '<button class="topcoat-button topcoat-button--ghost topcoat-button--sm" data-act="cf-refresh" type="button"' + (cfUi.busy ? ' disabled' : '') + '>' + CFT.icon('refresh') + '同步</button>' +
           '<button class="topcoat-button topcoat-button--cta topcoat-button--sm" data-act="cf-route-add" type="button"' + (canWrite ? '' : ' disabled title="本地配置隧道不支持远程写入"') + '>' + CFT.icon('plus') + '新增路由</button>' +
         '</div>' +
@@ -172,7 +173,7 @@
           ? '<div class="warning-banner" style="border-color:rgba(255,95,109,.28);background:var(--red-soft);color:var(--red);">' + CFT.icon('alert') + '<span>' + CFT.escape(cfUi.detailError) + '</span><button class="topcoat-button topcoat-button--sm" data-act="cf-detail" data-id="' + CFT.escape(cfUi.selectedId || '') + '" type="button">重试</button></div>'
           : cfRouteRows(detail)) +
       '<div class="cf-workspace-foot">' + CFT.icon('info') +
-        '<span>路由直接写入 Cloudflare 远程 ingress；支持 http/https/tcp/ssh/rdp/smb/unix/http_status。catch-all 固定保留在最后。写入需要 <span class="topcoat-code">Cloudflare Tunnel:Write</span> 权限。</span></div>' +
+        '<span>路由直接写入 Cloudflare 远程 ingress，并自动创建/修正 Proxied CNAME → 当前 Tunnel。支持 http/https/tcp/ssh/rdp/smb/unix/http_status。catch-all 固定保留在最后。写入需要 <span class="topcoat-code">Cloudflare Tunnel:Write</span> 与 <span class="topcoat-code">DNS:Edit</span> 权限。</span></div>' +
     '</div>';
   }
 
@@ -677,7 +678,7 @@
             '<div class="topcoat-field"><label class="topcoat-label">本地服务（service）</label>' +
               '<input class="topcoat-input mono" name="service" value="' + CFT.escape(route && route.service ? route.service : '') + '" placeholder="http://127.0.0.1:8080" autocomplete="off" required>' +
               '<div class="topcoat-hint">支持 http://、https://、tcp://、ssh://、rdp://、smb://、unix:、http_status:404。</div></div>' +
-            '<div class="safety-note">' + CFT.icon('alert') + '<span>会直接读取并覆盖 Cloudflare 远程 ingress，其他路由和 catch-all 会保留。写入需要 <span class="topcoat-code">Cloudflare Tunnel:Write</span> 权限。</span></div>' +
+            '<div class="safety-note">' + CFT.icon('alert') + '<span>会读取并覆盖 Cloudflare 远程 ingress，其他路由和 catch-all 会保留；同时自动把公网域名 CNAME 指向当前 Tunnel（Proxied）。写入需要 <span class="topcoat-code">Cloudflare Tunnel:Write</span> 与 <span class="topcoat-code">DNS:Edit</span> 权限。</span></div>' +
             '<div class="login-error" data-error style="min-height:16px;"></div>' +
           '</form>',
           footer: '<button class="topcoat-button" data-act="cancel" type="button">取消</button>' +
@@ -758,9 +759,9 @@
               original_hostname: editing ? route.hostname : null,
               original_path: editing ? (route.path || '') : null
             });
-            cfUi.detail = result || cfUi.detail;
+            cfUi.detail = (result && result.detail) || cfUi.detail;
             modal.close();
-            CFT.toast(editing ? '应用路由已更新' : '应用路由已添加', 'success');
+            CFT.toast((result && result.message) || (editing ? '应用路由已更新' : '应用路由已添加'), result && result.dns_error ? 'warn' : 'success', result && result.dns_error ? 10000 : 4000);
             paintCloudflare();
             await refreshCloudflare();
             await refresh(true);
@@ -771,6 +772,38 @@
           }
         };
         setTimeout(() => (prefixInput || hostInput).focus(), 60);
+      }
+
+      async function repairRouteDns(button) {
+        if (!cfUi.selectedId) {
+          CFT.toast('请先选择 Tunnel', 'warn');
+          return;
+        }
+        CFT.setBusy(button, true, '检查中…');
+        try {
+          const result = await api.tunnel.repairRouteDns(cfUi.selectedId);
+          const errors = result.errors || [];
+          const repaired = result.repaired || [];
+          if (errors.length) {
+            const modal = CFT.modal({
+              title: 'CNAME 检查结果',
+              body: '<div class="section-note">' + CFT.escape(result.message || '') + '</div>' +
+                '<div class="saas-errors">' + errors.map(function (item) {
+                  return '<div>' + CFT.icon('alert') + '<span>' + CFT.escape(item) + '</span></div>';
+                }).join('') + '</div>',
+              footer: '<button class="topcoat-button" data-act="close" type="button">关闭</button>'
+            });
+            modal.el.querySelector('[data-act="close"]').onclick = modal.close;
+            CFT.toast(result.message || '部分 CNAME 修复失败', 'warn', 8000);
+          } else {
+            CFT.toast(result.message || ('已检查 ' + repaired.length + ' 条 CNAME'), 'success');
+          }
+          await refreshCloudflare();
+        } catch (error) {
+          CFT.toast(error.message, 'error', 8000);
+        } finally {
+          if (button && button.isConnected) CFT.setBusy(button, false);
+        }
       }
 
       async function deleteRoute(button, index) {
@@ -792,8 +825,8 @@
             hostname: route.hostname,
             path: route.path || ''
           });
-          cfUi.detail = result || cfUi.detail;
-          CFT.toast('应用路由已删除', 'success');
+          cfUi.detail = (result && result.detail) || cfUi.detail;
+          CFT.toast((result && result.message) || '应用路由已删除', 'success');
           paintCloudflare();
           await refresh(true);
         } catch (error) {
@@ -984,6 +1017,8 @@
           installBinary(action, true);
         } else if (act === 'params') {
           openParamsModal();
+        } else if (act === 'cf-dns-repair') {
+          await repairRouteDns(action);
         } else if (act === 'cf-refresh') {
           await syncCloudflareTunnels();
         } else if (act === 'cf-detail') {

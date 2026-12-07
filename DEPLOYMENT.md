@@ -1,6 +1,6 @@
 # CF 隧道加速工具 · 部署说明
 
-面向 `flux_tunnel` v1.3.1。程序为单二进制 + `static/` 静态资源目录；运行后首次启动会自动创建数据目录、生成配置文件与随机管理员密码。GitHub Release 同时提供 Linux / macOS / Windows 压缩包和飞牛 fnOS FPK 安装包，压缩包与 FPK 均内置对应平台的 cloudflared。项目技术名与发行包名为 `flux_tunnel`，界面显示名仍为「CF 隧道加速工具」。
+面向 `flux_tunnel` v1.3.2。程序为单二进制 + `static/` 静态资源目录；运行后首次启动会自动创建数据目录、生成配置文件与随机管理员密码。GitHub Release 同时提供 Linux / macOS / Windows 压缩包和飞牛 fnOS FPK 安装包，压缩包与 FPK 均内置对应平台的 cloudflared。项目技术名与发行包名为 `flux_tunnel`，界面显示名仍为「CF 隧道加速工具」。
 
 ## 1. 环境要求
 
@@ -43,7 +43,7 @@ docker compose up -d --build
 ## 3. Docker 直接运行
 
 ```bash
-docker build -t flux_tunnel:1.3.1 .
+docker build -t flux_tunnel:1.3.2 .
 docker run -d \
   --name flux_tunnel \
   --restart unless-stopped \
@@ -51,7 +51,7 @@ docker run -d \
   -v "$PWD/data:/app/data" \
   -e CFT_ADMIN_PASSWORD='请替换为强密码' \
   -e CFT_WHITELIST='192.168.1.0/24' \
-  flux_tunnel:1.3.1
+  flux_tunnel:1.3.2
 ```
 
 ## 4. 二进制部署
@@ -165,6 +165,7 @@ location / {
 - `data/logs/`：滚动日志。
 - `data/history/speedtest/`：测速历史。
 - `data/dns_history.json`、`data/tunnel_ops.json`：变更与操作审计。
+- `data/saas_state.json`、`data/saas_history.json`、`data/saas_domains.json`：SaaS 运行状态、审计历史与多域名配置档案；迁移或备份数据目录时一并保留，否则需要重新从 Cloudflare 反查第二个域名。
 - `data/bin/cloudflared*`：用户主动更新后的托管 cloudflared；安装包内置版本位于主程序同目录。
 
 控制台「系统设置 → 配置管理」支持脱敏备份、完整备份、恢复与恢复默认。完整备份包含密文与密码哈希，请妥善保管。
@@ -245,13 +246,13 @@ FPK 默认生成未签名包，适合手动安装和本地调试；提交飞牛�
 python3 scripts/package_release.py \
   --binary target/release/flux_tunnel \
   --cloudflared vendor/cloudflared-linux-amd64 \
-  --platform linux --arch amd64 --version 1.3.1 --output-dir dist
+  --platform linux --arch amd64 --version 1.3.2 --output-dir dist
 
 # fnOS FPK（需要 fnpack 1.3.4+）
 python3 scripts/build_fnos_fpk.py \
   --binary target/release/flux_tunnel \
   --cloudflared vendor/cloudflared-linux-amd64 \
-  --arch x86 --version 1.3.1 \
+  --arch x86 --version 1.3.2 \
   --fnpack /usr/local/bin/fnpack --output-dir dist
 ```
 

@@ -103,6 +103,25 @@ impl SaasInput {
     }
 }
 
+/// 一个域名在本地保存的 SaaS 配置。
+///
+/// 当前生效配置仍保存在 `AppConfig::saas`，这里用于保存另外的域名，
+/// 使多个域名可以独立查看、重新预检和一键重置，而不必互相覆盖。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SaasDomainProfile {
+    pub hostname: String,
+    pub input: SaasInput,
+    pub saas_zone_name: String,
+    pub customer_zone_name: String,
+    pub tunnel_name: String,
+    pub enabled: bool,
+    pub last_state: String,
+    pub last_verified_at: Option<DateTime<Utc>>,
+    pub last_refresh_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SaasStep {

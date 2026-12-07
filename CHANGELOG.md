@@ -2,6 +2,28 @@
 
 本项目遵循语义化版本。日期使用本地时区。
 
+## [1.3.2] - 2026-12-07
+
+### 修复
+
+- 修复 SaaS「查看域名」只显示一个域名：`GET /api/saas/domains` 不再只扫描当前 SaaS Zone 并在命中一个 Custom Hostname 后提前结束；现在合并当前配置、本地多域名档案、DNS 页面域名、当前 Tunnel ingress 根域名与所有已同步 Zone 的 Custom Hostname，并按来源优先级去重。
+- 修复新增 Tunnel 应用路由只写 ingress、不写公网 DNS 的问题：保存路由后自动创建/修正 `hostname → <tunnel_id>.cfargotunnel.com` 的 Proxied CNAME；DNS 失败时保留路由并返回明确告警，同时新增批量检查/修复入口。
+- 修复不同 SaaS Zone 的两个域名在状态反查时沿用当前 Zone 导致 Custom Hostname / 回退源 / 加速入口查不到的问题；当前 Zone 无结果时会遍历其他已同步 Zone 反查。
+- 修复手动保存 SaaS 配置时先覆盖当前域名、导致旧域名无法保留在多域名下拉框的问题。
+
+### 新增
+
+- 新增 `data/saas_domains.json` 多域名配置档案：切换域名时保留每个域名的 SaaS Zone、客户 Zone、Tunnel、回退源、加速入口、验证/刷新时间与启用状态；两个域名可独立切换查看。
+- SaaS 页面新增「应用 / 重置加速」：按选中域名已保存的配置重新预检并执行完整 DNS / Custom Hostname / Fallback Origin / 证书验证 / 两阶段切流流程，成功后切换为该域名的本地生效配置。
+- 新增 `POST /api/saas/domains/apply`；`GET /api/saas/status?hostname=...` 增加 `current` 与 `domain_source`（`local` / `profile` / `cloudflare` / `discovered`）。
+- 新增 `POST /api/tunnel/cloudflare/tunnels/{tunnel_id}/routes/dns`，批量检查并修复当前 Tunnel 所有应用域名的 CNAME；前端新增「检查 / 修复 CNAME」按钮。
+- Tunnel 路由自动 DNS 支持通配符主机名 `*.example.com`，批量修复按主机名去重，不再只处理根路径路由。
+
+### 变更
+
+- 配置版本提升至 `1.3.2`，界面版本号同步为 `v1.3.2`。
+- SaaS 非当前域名会显示「已保存 · 未生效」「Cloudflare 现有配置」或「尚未应用」；重新验证/刷新优选需先应用切换，避免把当前域名的任务状态串到其他域名。
+
 ## [1.3.1] - 2026-12-07
 
 ### 修复

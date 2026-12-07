@@ -657,6 +657,59 @@ impl DnsService {
         .await
     }
 
+    /// 为一跳 Tunnel 公网主机名确保 Proxied CNAME → `<tunnel_id>.cfargotunnel.com`。
+    ///
+    /// 新增应用路由时必须同步写入这条记录，否则 ingress 虽然存在，公网 DNS 仍然
+    /// 指向旧地址或根本没有记录，表现为“路由已添加但穿透不生效”。
+    pub async fn ensure_tunnel_cname(
+        &self,
+        hostname: &str,
+        tunnel_id: &str,
+        operator: &str,
+    ) -> AppResult<DnsUpdateResult> {
+        let raw = hostname.trim().trim_end_matches('.');
+        let (wildcard, base) = match raw.strip_prefix("*.") {
+            Some(base) => (true, base),
+            None => (false, raw),
+        };
+        let base = crate::common::utils::normalize_domain(base)?;
+        let hostname = if wildcard {
+            format!("*.{base}")
+        } else {
+            base.clone()
+        };
+        let tunnel_id = tunnel_id.trim();
+        if tunnel_id.is_empty() {
+            return Err(AppError::bad_request("Tunnel ID 为空，无法写入 CNAME"));
+        }
+        let mut cfg = self.config.snapshot().await;
+        let mut zone = cfg.zone_for_domain(&base).cloned();
+        if zone.is_none() {
+            // 域名可能刚在 Cloudflare 新增，但本地 Zone 列表尚未同步；这里自动刷新一次。
+            let _ = self.sync_zones(operator).await?;
+            cfg = self.config.snapshot().await;
+            zone = cfg.zone_for_domain(&base).cloned();
+        }
+        let zone = zone.ok_or_else(|| {
+            AppError::bad_request(format!(
+                "无法为 {hostname} 找到 Cloudflare Zone。请先到 DNS 页面同步域名，或确认 API Token 有 Zone:Read 权限"
+            ))
+        })?;
+        let target = format!("{tunnel_id}.cfargotunnel.com");
+        self.ensure_records(
+            &zone.id,
+            &hostname,
+            "CNAME",
+            std::slice::from_ref(&target),
+            true,
+            1,
+            false,
+            operator,
+            "tunnel-route",
+        )
+        .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn ensure_records_with_token(
         &self,

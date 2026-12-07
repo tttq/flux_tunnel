@@ -1,5 +1,5 @@
 # CF 隧道加速一体化工具 产品需求文档
-**文档版本**：V1.2  
+**文档版本**：V1.3.2  
 **更新日期**：2026-12-07  
 **技术栈**：Rust + Tokio + Axum + Topcoat CSS  
 **适用场景**：Cloudflare Tunnel 内网穿透访问加速、公网域名解析优化、Cloudflare for SaaS 回源与优选入口
@@ -19,7 +19,7 @@
 4.  **健康守护与故障自愈**：分钟级节点可用性探测，节点失效自动轮换备选，全部失效触发紧急测速，全程无人值守。
 5.  **轻量化 Web 控制台**：基于 Topcoat 构建的桌面风格管理界面，无重型前端框架依赖，加载快、资源占用低，操作简洁直观。
 6.  **首次初始化与后台驻留**：首次登录强制引导设置管理员账号、Tunnel Token 与账号 API Token，并提供 Cloudflare 获取入口和最小权限清单；完成后的交互式启动默认后台运行，支持开机自启开关（Windows / Linux / macOS）与关闭窗口后继续服务。
-7.  **Cloudflare for SaaS 一键加速**：四步向导自动完成 Tunnel ingress、回退源、Fallback Origin、Custom Hostname、证书验证、两阶段切流与端到端验证；支持优选 CNAME / 优选 IP 两种加速模式、定时刷新、失败自动回退与审计回滚，原有内网穿透、测速和 DNS 更新能力保持独立。
+7.  **Cloudflare for SaaS 一键加速**：四步向导自动完成 Tunnel ingress、回退源、Fallback Origin、Custom Hostname、证书验证、两阶段切流与端到端验证；支持优选 CNAME / 优选 IP 两种加速模式、定时刷新、失败自动回退与审计回滚。支持多个域名档案切换、按域名「应用 / 重置加速」，原有内网穿透、测速和 DNS 更新能力保持独立。
 
 ### 1.3 技术栈选型
 | 层级 | 技术选型 | 选型说明 |
@@ -125,7 +125,7 @@ flowchart LR
 - 页面顶部「内网穿透 · Cloudflare 隧道与应用路由」会从 Cloudflare 读取账号下的 Tunnel 列表，展示名称、ID、状态、连接数、配置来源（Cloudflare 远程 / 本地）以及是否为当前隧道；
 - 选择隧道后读取远程 ingress，展示 `hostname → path → service` 路由表，并标注 `originRequest` 与默认 catch-all 规则；
 - 提供「使用此隧道」按钮：调用 Cloudflare Tunnel Token 接口读取并保存 Token，运行中的隧道会在确认后重启生效；只读权限不足时提示手动复制；
-- 应用路由工作台支持直接在页面新增、编辑、删除远程 ingress；新增时可用「前缀 + 主域名」自动拼接公网 hostname，并可从 DNS 已配置域名一键带出前缀与 Zone；写入需要 `Cloudflare Tunnel:Write`，其他规则与 catch-all 会保留。
+- 应用路由工作台支持直接在页面新增、编辑、删除远程 ingress；新增时可用「前缀 + 主域名」自动拼接公网 hostname，并可从 DNS 已配置域名一键带出前缀与 Zone；写入需要 `Cloudflare Tunnel:Write`，其他规则与 catch-all 会保留。新增/修改路由后会自动创建或修正 Proxied CNAME（`hostname → <tunnel_id>.cfargotunnel.com`），需要 `DNS:Edit`；DNS 失败不会丢掉 ingress，可用「检查 / 修复 CNAME」批量补齐。
 
 #### 3.3.3 隧道进程与协议
 - 安装包内置与平台/架构匹配的 cloudflared，首次启动无需访问 GitHub 下载；数据目录中的托管版本优先于内置版本，便于用户主动更新；
@@ -245,7 +245,7 @@ flowchart LR
 - 底部：更新历史时间轴，展示每次变更记录，支持查看详情、一键回滚。
 
 #### 4.4.4 内网穿透页
-- 应用路由工作台置于首屏：选择 Tunnel 后直接新增、编辑、删除 `hostname → path → service` ingress，保留其他规则与 catch-all；写入需要 `Cloudflare Tunnel:Write`；
+- 应用路由工作台置于首屏：选择 Tunnel 后直接新增、编辑、删除 `hostname → path → service` ingress，保留其他规则与 catch-all；写入需要 `Cloudflare Tunnel:Write`；保存后自动写入 Proxied CNAME 指向当前 Tunnel，并提供「检查 / 修复 CNAME」补齐历史路由；
 - Cloudflare 隧道与凭证卡片：Account ID / API Token 状态、同步隧道按钮、隧道列表（名称、ID、状态、连接数、配置来源）；
 - 「使用此隧道」：读取并保存 Cloudflare Tunnel Token，运行中的隧道确认后重启；只读权限不足时提示手动复制；
 - 隧道状态卡片：运行状态（健康/异常/停止）、Tunnel Token / 账号 API Token 配置状态、隧道名称与 ID、传输协议、运行时长；

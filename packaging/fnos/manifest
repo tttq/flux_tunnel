@@ -10,4 +10,4 @@ desktop_applaunchname=flux_tunnel.main
 service_port=8710
 checkport=true
 ctl_stop=true
-changelog=修复 Tunnel 配置解析兼容 JSON 字符串/空配置；应用路由与 SaaS 支持前缀+主域名自动拼接；路由跳点移除节点测速并展示每一跳国家/城市与最小延迟；SaaS 支持按域名切换并自动同步 Cloudflare 现有配置。
+changelog=修复 SaaS 多域名只显示一个、不同 SaaS Zone 反查失败；新增多域名配置档案与「应用/重置加速」；新增 Tunnel 路由保存后自动写入 Proxied CNAME，并提供批量检查/修复入口。

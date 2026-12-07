@@ -1,5 +1,6 @@
 //! 隧道管理接口。
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::extract::{Extension, Json, Path, Query, State};
@@ -236,10 +237,28 @@ pub async fn save_route(
             payload.original_path.as_deref(),
         )
         .await?;
+    let (dns, dns_error) = match state
+        .dns
+        .ensure_tunnel_cname(&payload.hostname, &tunnel_id, &user.username)
+        .await
+    {
+        Ok(result) => (Some(result), None),
+        Err(err) => {
+            let message = err.to_string();
+            state.logs.warn(
+                "tunnel",
+                format!(
+                    "应用路由 {} 已写入，但 DNS CNAME 自动配置失败：{message}",
+                    payload.hostname
+                ),
+            );
+            (None, Some(message))
+        }
+    };
     state.logs.info(
         "tunnel",
         format!(
-            "{} 更新隧道 {} 的应用路由：{} {} → {}",
+            "{} 更新隧道 {} 的应用路由：{} {} → {}，DNS CNAME {}",
             user.username,
             tunnel_id,
             payload.hostname,
@@ -248,12 +267,87 @@ pub async fn save_route(
             } else {
                 payload.path.trim()
             },
-            payload.service
+            payload.service,
+            if dns_error.is_none() {
+                "已指向 Tunnel"
+            } else {
+                "配置失败"
+            }
         ),
     );
     Ok(ok(json!({
-        "message": "应用路由已写入 Cloudflare",
+        "message": if dns_error.is_none() {
+            "应用路由已写入 Cloudflare，DNS CNAME 已指向 Tunnel".to_string()
+        } else {
+            format!(
+                "应用路由已写入，但 DNS CNAME 自动配置失败：{}",
+                dns_error.clone().unwrap_or_default()
+            )
+        },
         "detail": detail,
+        "dns": dns,
+        "dns_error": dns_error,
+    })))
+}
+
+/// 检查并修复当前 Tunnel 所有应用域名的 CNAME。
+///
+/// CNAME 只跟主机名有关，不区分 path；同一主机名多个路径只检查一次。
+/// 这是给旧版本创建的路由补 DNS：那些路由只写了 ingress，没有写 CNAME。
+pub async fn repair_route_dns(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<CurrentUser>,
+    Path(tunnel_id): Path<String>,
+) -> AppResult<impl IntoResponse> {
+    let detail = state.tunnel.cloudflare_tunnel_detail(&tunnel_id).await?;
+    let mut checked = 0usize;
+    let mut repaired = Vec::new();
+    let mut errors = Vec::new();
+    let mut seen = HashSet::new();
+    for route in detail.routes {
+        let hostname = route.hostname.unwrap_or_default().trim().to_string();
+        // CNAME 按主机名生效，和 ingress 的 path 无关；同一主机名多个路径只检查一次。
+        if hostname.is_empty() || !seen.insert(hostname.to_ascii_lowercase()) {
+            continue;
+        }
+        checked += 1;
+        match state
+            .dns
+            .ensure_tunnel_cname(&hostname, &tunnel_id, &user.username)
+            .await
+        {
+            Ok(result) => repaired.push(json!({
+                "hostname": hostname,
+                "changed": result.changed,
+                "message": result.message,
+            })),
+            Err(err) => errors.push(format!("{hostname}: {err}")),
+        }
+    }
+    if checked == 0 {
+        return Err(AppError::bad_request("当前 Tunnel 没有可检查应用域名"));
+    }
+    let message = if errors.is_empty() {
+        format!("已检查 {checked} 条应用域名，CNAME 全部指向当前 Tunnel")
+    } else {
+        format!(
+            "已检查 {checked} 条应用域名，{} 条成功，{} 条失败",
+            repaired.len(),
+            errors.len()
+        )
+    };
+    state.logs.info(
+        "tunnel",
+        format!(
+            "{} 检查 Tunnel {} 应用域名 DNS：{message}",
+            user.username, tunnel_id
+        ),
+    );
+    Ok(ok(json!({
+        "message": message,
+        "checked": checked,
+        "repaired": repaired,
+        "errors": errors,
     })))
 }
 

@@ -84,17 +84,29 @@ async fn prepare_and_spawn(
     let saas_zone_name = SaasService::zone_name(&cfg, &resolved.saas_zone_id);
     let customer_zone_name = SaasService::zone_name(&cfg, &resolved.customer_zone_id);
     let was_enabled = cfg.saas.enabled;
+    // 只有重新应用当前域名时才继承总开关；切到另一个域名时，
+    // 必须等新域名验证成功后再置为启用，避免失败后误显示“已启用”。
+    let keep_enabled = was_enabled
+        && cfg
+            .saas
+            .public_hostname
+            .eq_ignore_ascii_case(&resolved.public_hostname);
     let tunnel_name = service
         .tunnel
         .cloudflare_tunnel_detail(&resolved.tunnel_id)
         .await
         .map(|detail| detail.tunnel.name)
         .unwrap_or_default();
+    // 切换域名前先保存当前域名的配置，保证两个域名都能从下拉框切回。
+    service.remember_current_profile().await?;
+    // 先以“非当前域名”的草稿状态保存目标域名，避免继承旧域名的
+    // applying / last_verified_at 元数据。
+    service.remember_profile(&resolved, false).await?;
     service
         .config
         .mutate(|cfg| {
             resolved.merge_into(&mut cfg.saas);
-            cfg.saas.enabled = was_enabled;
+            cfg.saas.enabled = keep_enabled;
             cfg.saas.saas_zone_name = saas_zone_name;
             cfg.saas.customer_zone_name = customer_zone_name;
             cfg.saas.tunnel_name = tunnel_name;
@@ -429,6 +441,7 @@ async fn run_job(
                 cfg.saas.last_verified_at = Some(Utc::now());
             })
             .await?;
+        let _ = service.remember_profile(&input, true).await;
         let _ = service.persist_state().await;
         step_ok!("finalize", "SaaS 一键配置已启用");
         Ok(())

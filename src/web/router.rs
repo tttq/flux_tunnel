@@ -132,6 +132,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(handler::tunnel::delete_route),
         )
         .route(
+            "/tunnel/cloudflare/tunnels/{tunnel_id}/routes/dns",
+            post(handler::tunnel::repair_route_dns),
+        )
+        .route(
             "/tunnel/cloudflare/use",
             post(handler::tunnel::use_cloudflare_tunnel),
         )
@@ -149,6 +153,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/saas/address-test", post(handler::saas::address_test))
         .route("/saas/plan", post(handler::saas::plan))
         .route("/saas/apply", post(handler::saas::apply))
+        .route("/saas/domains/apply", post(handler::saas::apply_domain))
         .route("/saas/jobs/{id}", get(handler::saas::job))
         .route("/saas/jobs/{id}/cancel", post(handler::saas::cancel))
         .route("/saas/verify", post(handler::saas::verify))

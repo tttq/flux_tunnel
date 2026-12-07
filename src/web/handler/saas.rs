@@ -73,6 +73,8 @@ pub async fn save_config(
     if saas.customer_api_token_enc.trim().is_empty() {
         saas.customer_api_token_enc = cfg.saas.customer_api_token_enc.clone();
     }
+    // 手动改配置前先保留旧域名，避免切换 public_hostname 后旧域名从下拉框消失。
+    let _ = state.saas.remember_current_profile().await;
     cfg.saas = saas;
     state.config.replace(cfg).await?;
     state
@@ -82,6 +84,7 @@ pub async fn save_config(
             payload.customer_api_token.as_deref(),
         )
         .await?;
+    let _ = state.saas.remember_current_profile().await;
     state
         .logs
         .info("saas", format!("{} 保存了 SaaS 配置", user.username));
@@ -149,6 +152,58 @@ pub async fn apply(
         "job_id": job.id,
         "job": job,
         "message": "任务已启动，请通过任务接口轮询进度",
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ApplyDomainRequest {
+    pub hostname: String,
+    #[serde(default)]
+    pub confirm_high_risk: bool,
+}
+
+/// 对下拉框中的某个域名直接生成计划并执行，用于“应用 / 重置加速”。
+pub async fn apply_domain(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<CurrentUser>,
+    Json(payload): Json<ApplyDomainRequest>,
+) -> AppResult<impl IntoResponse> {
+    if !payload.confirm_high_risk {
+        return Err(AppError::bad_request(
+            "该操作会修改 Tunnel ingress 与线上 DNS，请确认风险后执行",
+        ));
+    }
+    let hostname = crate::saas::normalize_hostname(&payload.hostname)?;
+    let input = state.saas.input_for_domain(&hostname).await?;
+    let plan = crate::saas::preflight::run_plan(&state.saas, &input).await?;
+    if !plan.ok {
+        let messages = plan
+            .steps
+            .iter()
+            .filter(|step| step.action == "missing")
+            .map(|step| step.title.clone())
+            .collect::<Vec<_>>();
+        return Err(AppError::bad_request(format!(
+            "{hostname} 的 SaaS 配置还不完整，请先用「一键配置」补齐：{}",
+            if messages.is_empty() {
+                "预检未通过".to_string()
+            } else {
+                messages.join("；")
+            }
+        )));
+    }
+    let job = crate::saas::provision::apply(
+        state.saas.clone(),
+        plan.resolved_input.clone(),
+        plan.plan_hash.clone(),
+        user.username.clone(),
+    )
+    .await?;
+    Ok(ok(json!({
+        "job_id": job.id,
+        "job": job,
+        "hostname": hostname,
+        "message": "已按该域名的保存配置启动应用 / 重置任务",
     })))
 }
 
