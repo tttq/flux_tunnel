@@ -363,6 +363,33 @@ pub async fn status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 }
 
 #[derive(Debug, Deserialize, Default)]
+pub struct RouteTraceRequest {
+    pub domain_id: Option<String>,
+    pub domain: Option<String>,
+}
+
+/// 域名路由跳点测试：追踪到目标域名的网络路径，不执行下载测速。
+pub async fn route_trace(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<RouteTraceRequest>,
+) -> AppResult<impl IntoResponse> {
+    let domain = if let Some(id) = payload.domain_id.as_deref() {
+        let cfg = state.config.snapshot().await;
+        cfg.domains
+            .iter()
+            .find(|item| item.id == id)
+            .map(|item| item.domain.clone())
+            .ok_or_else(|| AppError::not_found("域名不存在"))?
+    } else {
+        normalize_domain(payload.domain.as_deref().unwrap_or_default())?
+    };
+    if domain.is_empty() {
+        return Err(AppError::bad_request("请选择或填写要测试的域名"));
+    }
+    Ok(ok(crate::speedtest::route::trace_domain(&domain).await?))
+}
+
+#[derive(Debug, Deserialize, Default)]
 pub struct LatestQuery {
     pub domain_id: Option<String>,
 }

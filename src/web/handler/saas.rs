@@ -76,6 +76,18 @@ pub async fn save_config(
     })))
 }
 
+/// 自动测试客户访问地址、回退源、加速入口与优选目标。
+pub async fn address_test(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<SaasInput>,
+) -> AppResult<impl IntoResponse> {
+    Ok(ok(crate::saas::address::run_address_tests(
+        &state.saas,
+        &input,
+    )
+    .await?))
+}
+
 pub async fn preflight(
     State(state): State<Arc<AppState>>,
     Json(input): Json<SaasInput>,

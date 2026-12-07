@@ -134,6 +134,97 @@ fn summarize_tunnel(tunnel: CfTunnel, current_id: Option<&str>) -> CloudflareTun
     }
 }
 
+fn normalize_ingress_path(input: &str) -> AppResult<String> {
+    let value = input.trim();
+    if value.is_empty() || value == "/" {
+        return Ok(String::new());
+    }
+    if !value.starts_with('/') {
+        return Err(AppError::bad_request("路径必须以 / 开头，例如 /api/*"));
+    }
+    if value.len() > 256
+        || value.chars().any(|ch| ch.is_whitespace())
+        || value.contains('?')
+        || value.contains('#')
+    {
+        return Err(AppError::bad_request(
+            "路径不合法：不能包含空格、? 或 #，长度不超过 256",
+        ));
+    }
+    Ok(value.to_string())
+}
+
+fn validate_ingress_service(input: &str) -> AppResult<String> {
+    let value = input.trim();
+    if value.is_empty() {
+        return Err(AppError::bad_request("本地服务地址不能为空"));
+    }
+    if value.len() > 512
+        || value
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err(AppError::bad_request("本地服务地址不合法"));
+    }
+    if let Some(code) = value.strip_prefix("http_status:") {
+        let code = code.trim();
+        if code.len() != 3
+            || code
+                .parse::<u16>()
+                .map(|n| !(100..=599).contains(&n))
+                .unwrap_or(true)
+        {
+            return Err(AppError::bad_request(
+                "http_status 必须是 100–599 的三位状态码，例如 http_status:404",
+            ));
+        }
+        return Ok(value.to_string());
+    }
+    if let Some(path) = value.strip_prefix("unix:") {
+        if path.trim().is_empty() {
+            return Err(AppError::bad_request("unix: 后需要填写本地 socket 路径"));
+        }
+        return Ok(value.to_string());
+    }
+    let scheme = value
+        .split_once("://")
+        .map(|(scheme, _)| scheme.to_ascii_lowercase());
+    let Some(scheme) = scheme else {
+        return Err(AppError::bad_request(
+            "服务地址需要包含协议，例如 http://127.0.0.1:8080、https://...、ssh://...",
+        ));
+    };
+    if !matches!(
+        scheme.as_str(),
+        "http" | "https" | "tcp" | "ssh" | "rdp" | "smb"
+    ) {
+        return Err(AppError::bad_request(format!(
+            "不支持的服务协议 {scheme}；支持 http/https/tcp/ssh/rdp/smb/unix/http_status"
+        )));
+    }
+    let parsed = reqwest::Url::parse(value)
+        .map_err(|err| AppError::bad_request(format!("服务地址解析失败：{err}")))?;
+    if parsed.host_str().is_none() {
+        return Err(AppError::bad_request("服务地址缺少主机名或 IP"));
+    }
+    if !matches!(scheme.as_str(), "http" | "https") && parsed.port().is_none() {
+        return Err(AppError::bad_request(format!(
+            "{scheme}:// 服务地址需要显式端口，例如 {scheme}://127.0.0.1:22"
+        )));
+    }
+    Ok(value.to_string())
+}
+
+fn extract_tunnel_config(value: &Value) -> AppResult<Value> {
+    let candidate = value.get("config").unwrap_or(value);
+    if candidate.as_object().is_none() {
+        return Err(AppError::upstream(
+            "Cloudflare 返回的隧道配置不是对象，已拒绝覆盖以免损坏配置",
+        ));
+    }
+    Ok(candidate.clone())
+}
+
 /// 将 Cloudflare `configurations` 响应转换为路由列表，兼容
 /// `{config:{ingress:[...]}}` 与直接 `{ingress:[...]}` 两种返回结构。
 fn parse_ingress_rules(value: &Value) -> Vec<CloudflareIngressRule> {
@@ -459,6 +550,258 @@ impl TunnelManager {
             token_available,
             error,
         })
+    }
+
+    /// 新增或修改一条 Cloudflare 远程 ingress（公网主机名 → 本地服务）。
+    ///
+    /// `original_hostname` / `original_path` 用于编辑时定位旧规则；为空表示新增。
+    /// 会保留 ingress 中的其他规则，并确保 catch-all 始终位于最后。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn save_cloudflare_route(
+        &self,
+        tunnel_id: &str,
+        hostname: &str,
+        path: &str,
+        service: &str,
+        original_hostname: Option<&str>,
+        original_path: Option<&str>,
+    ) -> AppResult<CloudflareTunnelDetail> {
+        let tunnel_id = tunnel_id.trim();
+        if tunnel_id.is_empty() {
+            return Err(AppError::bad_request("隧道 ID 不能为空"));
+        }
+        let hostname = crate::saas::normalize_hostname(hostname)?;
+        let path = normalize_ingress_path(path)?;
+        let service = validate_ingress_service(service)?;
+        let cfg = self.config.snapshot().await;
+        if cfg.cloudflare.api_token_enc.trim().is_empty() {
+            return Err(AppError::bad_request(
+                "尚未配置 Cloudflare 账号 API Token，无法写入应用路由",
+            ));
+        }
+        let account_id = self.cloudflare_account_id().await?;
+        let api_token = self.config.cf_token().await?;
+        let client = CfClient::new(api_token);
+        let tunnel = client.get_tunnel(&account_id, tunnel_id).await?;
+        if tunnel.config_src.eq_ignore_ascii_case("local") {
+            return Err(AppError::bad_request(
+                "该隧道使用本地配置（config_src=local），Cloudflare 远程 ingress 不会生效；请先在 Tunnel 侧改用远程配置",
+            ));
+        }
+
+        let current = client
+            .get_tunnel_configuration(&account_id, tunnel_id)
+            .await
+            .map_err(|err| {
+                AppError::upstream(format!(
+                    "读取 ingress 失败：{err}。写入路由需要 Cloudflare Tunnel:Write 权限"
+                ))
+            })?;
+        let mut config = extract_tunnel_config(&current)?;
+        let mut replaced_origin = None;
+        {
+            let ingress = config
+                .as_object_mut()
+                .expect("extract_tunnel_config 已保证对象")
+                .entry("ingress")
+                .or_insert_with(|| Value::Array(Vec::new()));
+            if !ingress.is_array() {
+                return Err(AppError::upstream("Cloudflare ingress 不是数组，拒绝覆盖"));
+            }
+            let rules = ingress.as_array_mut().expect("已检查数组");
+            let old_host = original_hostname
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(|value| value.to_ascii_lowercase());
+            let old_path = original_path
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .and_then(|value| normalize_ingress_path(value).ok());
+            let mut catch_all = None;
+            rules.retain(|rule| {
+                let rule_host = rule
+                    .get("hostname")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase();
+                let rule_path = rule
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let rule_path = normalize_ingress_path(&rule_path).unwrap_or(rule_path);
+                if rule_host.is_empty() {
+                    if catch_all.is_none() {
+                        catch_all = Some(rule.clone());
+                    }
+                    return false;
+                }
+                let matches_original = old_host
+                    .as_deref()
+                    .map(|host| {
+                        rule_host == host && rule_path == old_path.clone().unwrap_or_default()
+                    })
+                    .unwrap_or(false);
+                let matches_new = rule_host == hostname && rule_path == path;
+                if (matches_original || matches_new) && replaced_origin.is_none() {
+                    replaced_origin = rule
+                        .get("originRequest")
+                        .or_else(|| rule.get("origin_request"))
+                        .cloned();
+                }
+                !(matches_original || matches_new)
+            });
+            if rules.len() >= 64 {
+                return Err(AppError::bad_request(
+                    "该隧道 ingress 规则已达 64 条，请先清理不再使用的路由",
+                ));
+            }
+            let mut route = serde_json::Map::new();
+            route.insert("hostname".to_string(), Value::String(hostname.clone()));
+            if !path.is_empty() {
+                route.insert("path".to_string(), Value::String(path.clone()));
+            }
+            route.insert("service".to_string(), Value::String(service.clone()));
+            if let Some(origin) = replaced_origin {
+                route.insert("originRequest".to_string(), origin);
+            }
+            rules.push(Value::Object(route));
+            rules.push(
+                catch_all.unwrap_or_else(|| serde_json::json!({ "service": "http_status:404" })),
+            );
+        }
+
+        client
+            .update_tunnel_configuration(&account_id, tunnel_id, config)
+            .await
+            .map_err(|err| {
+                AppError::upstream(format!(
+                    "写入 ingress 失败：{err}。请确认 API Token 具备 Cloudflare Tunnel:Write 权限"
+                ))
+            })?;
+        self.push_op(
+            "更新应用路由",
+            format!(
+                "隧道 {}：{} {} → {}",
+                tunnel_id,
+                hostname,
+                if path.is_empty() { "/" } else { path.as_str() },
+                service
+            ),
+            "success",
+        )
+        .await;
+        self.cloudflare_tunnel_detail(tunnel_id).await
+    }
+
+    /// 删除指定 Cloudflare 远程 ingress 规则。catch-all 不允许通过本接口删除。
+    pub async fn delete_cloudflare_route(
+        &self,
+        tunnel_id: &str,
+        hostname: &str,
+        path: &str,
+    ) -> AppResult<CloudflareTunnelDetail> {
+        let tunnel_id = tunnel_id.trim();
+        if tunnel_id.is_empty() {
+            return Err(AppError::bad_request("隧道 ID 不能为空"));
+        }
+        let hostname = crate::saas::normalize_hostname(hostname)?;
+        let path = normalize_ingress_path(path)?;
+        let cfg = self.config.snapshot().await;
+        if cfg.cloudflare.api_token_enc.trim().is_empty() {
+            return Err(AppError::bad_request(
+                "尚未配置 Cloudflare 账号 API Token，无法删除应用路由",
+            ));
+        }
+        let account_id = self.cloudflare_account_id().await?;
+        let api_token = self.config.cf_token().await?;
+        let client = CfClient::new(api_token);
+        let tunnel = client.get_tunnel(&account_id, tunnel_id).await?;
+        if tunnel.config_src.eq_ignore_ascii_case("local") {
+            return Err(AppError::bad_request(
+                "该隧道使用本地配置（config_src=local），不能删除 Cloudflare 远程 ingress",
+            ));
+        }
+        let current = client
+            .get_tunnel_configuration(&account_id, tunnel_id)
+            .await
+            .map_err(|err| {
+                AppError::upstream(format!(
+                    "读取 ingress 失败：{err}。删除路由需要 Cloudflare Tunnel:Write 权限"
+                ))
+            })?;
+        let mut config = extract_tunnel_config(&current)?;
+        {
+            let ingress = config
+                .as_object_mut()
+                .expect("extract_tunnel_config 已保证对象")
+                .entry("ingress")
+                .or_insert_with(|| Value::Array(Vec::new()));
+            let rules = ingress
+                .as_array_mut()
+                .ok_or_else(|| AppError::upstream("Cloudflare ingress 不是数组，拒绝覆盖"))?;
+            let before = rules.len();
+            rules.retain(|rule| {
+                let rule_host = rule
+                    .get("hostname")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim();
+                let rule_path = rule
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let rule_path = normalize_ingress_path(&rule_path).unwrap_or(rule_path);
+                !(rule_host.eq_ignore_ascii_case(&hostname) && rule_path == path)
+            });
+            if rules.len() == before {
+                return Err(AppError::not_found("没有找到对应的 ingress 规则"));
+            }
+            // 保证 catch-all 仍然存在且在最后。
+            let mut catch_all = None;
+            rules.retain(|rule| {
+                if rule
+                    .get("hostname")
+                    .and_then(Value::as_str)
+                    .map(|value| value.trim().is_empty())
+                    .unwrap_or(true)
+                {
+                    if catch_all.is_none() {
+                        catch_all = Some(rule.clone());
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+            rules.push(
+                catch_all.unwrap_or_else(|| serde_json::json!({ "service": "http_status:404" })),
+            );
+        }
+        client
+            .update_tunnel_configuration(&account_id, tunnel_id, config)
+            .await
+            .map_err(|err| {
+                AppError::upstream(format!(
+                    "删除 ingress 失败：{err}。请确认 API Token 具备 Cloudflare Tunnel:Write 权限"
+                ))
+            })?;
+        self.push_op(
+            "删除应用路由",
+            format!(
+                "隧道 {}：{} {}",
+                tunnel_id,
+                hostname,
+                if path.is_empty() { "/" } else { path.as_str() }
+            ),
+            "success",
+        )
+        .await;
+        self.cloudflare_tunnel_detail(tunnel_id).await
     }
 
     /// 使用 Cloudflare 返回的 Tunnel Token 切换当前隧道。不会自动重启进程，
@@ -932,5 +1275,38 @@ mod tests {
         let rules = parse_ingress_rules(&value);
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].service, "ssh://127.0.0.1:22");
+    }
+
+    #[test]
+    fn normalizes_ingress_paths_and_rejects_unsafe_paths() {
+        assert_eq!(normalize_ingress_path("/").unwrap(), "");
+        assert_eq!(normalize_ingress_path(" /api/* ").unwrap(), "/api/*");
+        assert!(normalize_ingress_path("api/*").is_err());
+        assert!(normalize_ingress_path("/api?x=1").is_err());
+        assert!(normalize_ingress_path("/api #fragment").is_err());
+    }
+
+    #[test]
+    fn validates_supported_ingress_services() {
+        assert_eq!(
+            validate_ingress_service("http://127.0.0.1:8080").unwrap(),
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(
+            validate_ingress_service("ssh://127.0.0.1:22").unwrap(),
+            "ssh://127.0.0.1:22"
+        );
+        assert_eq!(
+            validate_ingress_service("unix:/run/app.sock").unwrap(),
+            "unix:/run/app.sock"
+        );
+        assert_eq!(
+            validate_ingress_service("http_status:404").unwrap(),
+            "http_status:404"
+        );
+        assert!(validate_ingress_service("http_status:99").is_err());
+        assert!(validate_ingress_service("ssh://127.0.0.1").is_err());
+        assert!(validate_ingress_service("ftp://127.0.0.1:21").is_err());
+        assert!(validate_ingress_service("127.0.0.1:8080").is_err());
     }
 }

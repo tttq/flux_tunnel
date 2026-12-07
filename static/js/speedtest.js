@@ -1,4 +1,4 @@
-/* 域名测速 */
+/* 域名路由跳点测试 */
 (function () {
   'use strict';
 
@@ -37,7 +37,7 @@
 
   function nodeTable(run, sortKey, sortAsc) {
     if (!run || !run.nodes || !run.nodes.length) {
-      return CFT.empty('暂无节点数据', '点击右上角「立即测速」解析域名并探测 Cloudflare 边缘节点', 'gauge');
+      return CFT.empty('暂无节点数据', '点击右上角「节点测速」解析域名并探测 Cloudflare 边缘节点', 'gauge');
     }
     const nodes = sortNodes(run.nodes, sortKey || 'rank', sortAsc !== false);
     const header = (key, label, width) =>
@@ -77,6 +77,9 @@
         latestRun: null,
         history: [],
         viewingHistory: null,
+        routeTrace: null,
+        routeBusy: false,
+        routeError: '',
         running: false,
         progress: null,
         filter: '',
@@ -88,12 +91,13 @@
       container.innerHTML =
         '<div class="page" id="speedtest-page">' +
           '<div class="page-header">' +
-            '<div><div class="page-title-row"><h1 class="page-title">域名测速</h1><span class="topcoat-badge topcoat-badge--muted" id="speedtest-count">—</span></div>' +
-            '<div class="page-subtitle">按域名解析 Cloudflare 边缘 IP，TCP 探测延迟与丢包并测试下载速度</div></div>' +
+            '<div><div class="page-title-row"><h1 class="page-title">域名路由跳点测试</h1><span class="topcoat-badge topcoat-badge--muted" id="speedtest-count">—</span></div>' +
+            '<div class="page-subtitle">从当前设备解析域名并逐跳追踪网络路径，查看每一跳的节点 IP、延迟与可达性；边缘节点测速作为辅助保留</div></div>' +
             '<div class="page-actions">' +
               '<button class="topcoat-button topcoat-button--sm" data-act="refresh" type="button">' + CFT.icon('refresh') + '刷新</button>' +
-              '<button class="topcoat-button topcoat-button--sm" data-act="run-all" type="button">' + CFT.icon('play') + '<span data-run-label>全部测速</span></button>' +
-              '<button class="topcoat-button topcoat-button--cta topcoat-button--sm" data-act="add" type="button">' + CFT.icon('plus') + '添加域名</button>' +
+              '<button class="topcoat-button topcoat-button--sm" data-act="run-all" type="button">' + CFT.icon('activity') + '<span data-run-label>全部节点测速</span></button>' +
+              '<button class="topcoat-button topcoat-button--sm" data-act="add" type="button">' + CFT.icon('plus') + '添加域名</button>' +
+              '<button class="topcoat-button topcoat-button--cta topcoat-button--sm" data-act="route-trace" type="button">' + CFT.icon('route') + '跳点测试</button>' +
             '</div>' +
           '</div>' +
           '<div class="domain-layout">' +
@@ -175,7 +179,44 @@
         groupSelect.innerHTML = '<option value="">全部分组</option>' +
           groups.map((g) => '<option value="' + CFT.escape(g) + '"' + (g === state.group ? ' selected' : '') + '>' + CFT.escape(g) + '</option>').join('');
         const label = root.querySelector('[data-run-label]');
-        if (label) label.textContent = state.group ? state.group + ' 分组测速' : '全部测速';
+        if (label) label.textContent = state.group ? state.group + ' 分组节点测速' : '全部节点测速';
+      }
+
+      function routeCard(domain) {
+        const trace = state.routeTrace && state.routeTrace.domain === domain.domain ? state.routeTrace : null;
+        const hops = trace ? (trace.hops || []) : [];
+        let body = '';
+        if (state.routeBusy) {
+          body = CFT.loading('正在逐跳追踪 ' + domain.domain + '，最多 14 跳…');
+        } else if (state.routeError) {
+          body = '<div class="warning-banner">' + CFT.icon('alert') + '<span>' + CFT.escape(state.routeError) + '</span></div>';
+        } else if (!trace) {
+          body = '<div class="section-note">尚未执行跳点测试。点击「开始跳点测试」查看从本机到目标域名的每一跳路径；不会修改 DNS 或测速配置。</div>';
+        } else {
+          const summary = '<div class="route-summary">' +
+            '<div class="route-summary__item"><span>目标 IP</span><strong class="mono">' + CFT.escape((trace.target_ips || []).join(' / ') || '解析失败') + '</strong></div>' +
+            '<div class="route-summary__item"><span>跳点数</span><strong>' + hops.length + ' 跳</strong></div>' +
+            '<div class="route-summary__item"><span>状态</span><strong class="' + (trace.reached ? 'ok' : 'warn') + '">' + CFT.escape(trace.reached ? '已到达目标' : '未确认到达') + '</strong></div>' +
+            '<div class="route-summary__item"><span>工具 / 耗时</span><strong class="mono">' + CFT.escape(trace.tool || '—') + ' · ' + CFT.fmt.msNumber(trace.elapsed_ms) + ' ms</strong></div>' +
+            '</div>';
+          const rows = hops.map(function (hop) {
+            return '<tr class="' + (hop.ip ? '' : 'route-hop--empty') + '">' +
+              '<td><span class="rank-badge">' + hop.ttl + '</span></td>' +
+              '<td class="mono cell-strong">' + (hop.ip ? CFT.escape(hop.ip) : '<span class="muted">* * * 无响应</span>') + '</td>' +
+              '<td class="' + (hop.latency_ms !== null && hop.latency_ms !== undefined ? CFT.latencyClass(hop.latency_ms) : 'muted') + ' cell-strong">' + (hop.latency_ms !== null && hop.latency_ms !== undefined ? CFT.fmt.ms(hop.latency_ms) : '—') + '</td>' +
+              '<td class="route-hop__raw">' + CFT.escape(hop.raw || '') + '</td>' +
+            '</tr>';
+          }).join('');
+          body = summary +
+            (trace.ok && hops.length
+              ? '<div class="topcoat-table-wrap" style="margin-top:10px;"><table class="topcoat-table route-table"><thead><tr><th style="width:58px;">跳</th><th>节点 IP</th><th style="width:100px;">延迟</th><th>原始响应</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+              : '<div class="warning-banner">' + CFT.icon('alert') + '<span>' + CFT.escape(trace.message || '没有获取到有效跳点') + '</span></div>') +
+            '<div class="fs-11 muted mt-8">' + CFT.escape(trace.message || '') + '</div>';
+        }
+        return '<div class="topcoat-card route-card">' +
+          '<div class="topcoat-card__header"><div class="topcoat-card__title">' + CFT.icon('route') + '路由跳点 <span class="count">从本机到 ' + CFT.escape(domain.domain) + '</span></div>' +
+            '<button class="topcoat-button topcoat-button--cta topcoat-button--sm" data-act="route-trace" type="button"' + (state.routeBusy ? ' disabled' : '') + '>' + CFT.icon('play') + (trace ? '重新追踪' : '开始跳点测试') + '</button></div>' +
+          '<div class="topcoat-card__body">' + body + '</div></div>';
       }
 
       function summaryHtml(run) {
@@ -211,7 +252,8 @@
             '</select>' +
             '<button class="topcoat-button topcoat-button--sm" data-act="export" type="button"' + (run ? '' : ' disabled') + '>' + CFT.icon('download') + 'CSV</button>' +
             '<button class="topcoat-button topcoat-button--sm" data-act="edit" type="button">' + CFT.icon('settings') + '设置</button>' +
-            '<button class="topcoat-button topcoat-button--cta topcoat-button--sm" data-act="run" type="button">' + CFT.icon('play') + '立即测速</button>' +
+            '<button class="topcoat-button topcoat-button--sm" data-act="route-trace" type="button">' + CFT.icon('route') + '跳点测试</button>' +
+            '<button class="topcoat-button topcoat-button--cta topcoat-button--sm" data-act="run" type="button">' + CFT.icon('activity') + '节点测速</button>' +
           '</div>' +
         '</div>';
       }
@@ -235,7 +277,8 @@
             '</div>'
           : '';
 
-        resultEl.innerHTML = '<div class="topcoat-card">' +
+        resultEl.innerHTML = routeCard(domain) +
+          '<div class="topcoat-card" style="margin-top:14px;">' +
           runHeader(domain, run) +
           '<div class="topcoat-card__body topcoat-card__body--flush">' +
             '<div style="border-bottom:1px solid var(--border-soft);">' +
@@ -246,7 +289,7 @@
               '</div>' +
             '</div>' +
             '<div style="padding:12px 14px 4px;display:flex;align-items:center;justify-content:space-between;">' +
-              '<div class="fw-500">节点完整排行 <span class="muted fs-11" style="font-weight:400;">' + (run ? '按下载降序 → 丢包升序 → 延迟升序' : '') + '</span></div>' +
+              '<div class="fw-500">边缘节点测速 <span class="topcoat-badge topcoat-badge--muted">辅助</span> <span class="muted fs-11" style="font-weight:400;">' + (run ? '按下载降序 → 丢包升序 → 延迟升序' : '') + '</span></div>' +
               (run ? '<span class="muted fs-11">' + CFT.fmt.duration((run.duration_ms || 0) / 1000) + ' · ' + (run.trigger === 'manual' ? '手动' : '调度') + '</span>' : '') +
             '</div>' +
             '<div id="node-table-container">' + nodeTable(run, state.sortKey, state.sortAsc) + '</div>' +
@@ -335,6 +378,10 @@
           return;
         }
         await loadSelected(token);
+        const selected = selectedDomain();
+        if (selected && (!state.routeTrace || state.routeTrace.domain !== selected.domain)) {
+          traceRoute(selected.id, true);
+        }
       }
 
       async function loadSelected(token) {
@@ -356,15 +403,40 @@
         }
       }
 
+      async function traceRoute(domainId, silent) {
+        const domain = state.domains.find((item) => item.id === domainId) || selectedDomain();
+        if (!domain || state.routeBusy) return;
+        state.routeBusy = true;
+        state.routeError = '';
+        renderResult();
+        try {
+          const trace = await api.speedtest.routeTrace({ domain_id: domain.id });
+          if (disposed || state.selectedId !== domain.id) return;
+          state.routeTrace = trace;
+          if (!silent) CFT.toast(trace.reached ? '路由追踪已到达目标' : '路由追踪完成，目标可能限制探测', trace.reached ? 'success' : 'warn', 5000);
+        } catch (error) {
+          if (!disposed) {
+            state.routeError = error.message;
+            if (!silent) CFT.toast(error.message, 'error', 7000);
+          }
+        } finally {
+          state.routeBusy = false;
+          if (!disposed && state.selectedId === domain.id) renderResult();
+        }
+      }
+
       async function selectDomain(id) {
         if (state.selectedId === id) return;
         state.selectedId = id;
         state.viewingHistory = null;
         state.latestRun = null;
         state.history = [];
+        state.routeTrace = null;
+        state.routeError = '';
         renderDomainList();
         resultEl.innerHTML = CFT.loading('加载测速结果…');
         await loadSelected(++loadToken);
+        if (!disposed) traceRoute(id, true);
       }
 
       async function run(domainId) {
@@ -591,6 +663,7 @@
           CFT.setBusy(action, false);
         } else if (act === 'run') await run(state.selectedId);
         else if (act === 'run-all') await run(null);
+        else if (act === 'route-trace') await traceRoute(state.selectedId, false);
         else if (act === 'export') {
           const runData = state.viewingHistory || state.latestRun;
           if (runData) {

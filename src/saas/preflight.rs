@@ -435,7 +435,10 @@ pub async fn run_preflight(service: &SaasService, input: &SaasInput) -> AppResul
                     Err(err) => warnings.push(SaasIssue::warning(
                         "NO_SPEEDTEST_RESULT",
                         format!("关联测速源域名暂无可用 IP：{err}"),
-                        Some("请先到「域名测速」页完成一次测速，或直接填写优选 IP".to_string()),
+                        Some(
+                            "请先到「域名路由跳点测试」页完成一次测速，或直接填写优选 IP"
+                                .to_string(),
+                        ),
                     )),
                 }
             }

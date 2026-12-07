@@ -85,7 +85,7 @@
                 '<input class="topcoat-text-input topcoat-text-input--mono" id="dns-token" type="password" placeholder="粘贴 Cloudflare API Token" autocomplete="off">' +
                 '<button class="topcoat-button topcoat-button--cta" data-act="save-token" type="submit">保存并验证</button>' +
               '</div>' +
-              '<div class="topcoat-hint">权限需包含 <span class="topcoat-code">Zone:Read</span> 与 <span class="topcoat-code">DNS:Edit</span>；如需在「内网穿透」读取隧道名称、路由与配置，再勾选 <span class="topcoat-code">Cloudflare Tunnel:Read</span>（同一账号 API Token 可共用）。保存前会调用 Cloudflare 校验，验证通过后加密落盘。</div>' +
+              '<div class="topcoat-hint">权限需包含 <span class="topcoat-code">Zone:Read</span> 与 <span class="topcoat-code">DNS:Edit</span>；如需在「内网穿透」读取隧道名称、路由与配置，再勾选 <span class="topcoat-code">Cloudflare Tunnel:Read</span>；直接增删改应用路由还需 <span class="topcoat-code">Cloudflare Tunnel:Write</span>（同一账号 API Token 可共用）。保存前会调用 Cloudflare 校验，验证通过后加密落盘。</div>' +
             '</form>' +
             '<div class="mt-12"><a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener" class="fs-11" style="display:inline-flex;align-items:center;gap:5px;">前往 Cloudflare 创建 Token' + CFT.icon('external', 'inline-icon') + '</a></div>' +
           '</div>';
@@ -150,7 +150,7 @@
           '<div class="topcoat-card__body topcoat-card__body--flush">' +
           (domains.length
             ? '<div class="topcoat-table-wrap" style="max-height:520px;"><table class="topcoat-table dns-status-table"><thead><tr><th>域名 / 解析</th><th style="width:122px;">当前 IP</th><th style="width:156px;">状态</th><th style="width:84px;">更新时间</th><th style="width:46px;"></th></tr></thead><tbody>' + rows + '</tbody></table></div>'
-            : CFT.empty('还没有可管理的域名', '先在「域名测速」中添加域名，再回到这里更新解析', 'globe')) +
+            : CFT.empty('还没有可管理的域名', '先在「域名路由跳点测试」中添加域名，再回到这里更新解析', 'globe')) +
           '</div>';
       }
 

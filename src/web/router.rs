@@ -82,6 +82,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(handler::speedtest::toggle_domain),
         )
         .route("/speedtest/run", post(handler::speedtest::run_speedtest))
+        .route(
+            "/speedtest/route-trace",
+            post(handler::speedtest::route_trace),
+        )
         .route("/speedtest/status", get(handler::speedtest::status))
         .route(
             "/speedtest/result/latest",
@@ -120,6 +124,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(handler::tunnel::cloudflare_tunnel_detail),
         )
         .route(
+            "/tunnel/cloudflare/tunnels/{tunnel_id}/routes",
+            post(handler::tunnel::save_route),
+        )
+        .route(
+            "/tunnel/cloudflare/tunnels/{tunnel_id}/routes/delete",
+            post(handler::tunnel::delete_route),
+        )
+        .route(
             "/tunnel/cloudflare/use",
             post(handler::tunnel::use_cloudflare_tunnel),
         )
@@ -133,6 +145,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(handler::saas::get_config).post(handler::saas::save_config),
         )
         .route("/saas/preflight", post(handler::saas::preflight))
+        .route("/saas/address-test", post(handler::saas::address_test))
         .route("/saas/plan", post(handler::saas::plan))
         .route("/saas/apply", post(handler::saas::apply))
         .route("/saas/jobs/{id}", get(handler::saas::job))

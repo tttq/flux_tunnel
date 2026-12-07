@@ -201,13 +201,39 @@ impl SaasJob {
     }
 }
 
+/// 单个加速地址的自动测试结果。
+#[derive(Debug, Clone, Serialize)]
+pub struct AddressTestItem {
+    pub key: String,
+    pub label: String,
+    pub hostname: String,
+    pub role: String,
+    pub dns_ok: bool,
+    pub dns_ips: Vec<String>,
+    pub dns_latency_ms: Option<u64>,
+    pub cloudflare: bool,
+    pub http_status: Option<u16>,
+    pub http_ok: bool,
+    pub http_latency_ms: Option<u64>,
+    pub latency_ms: Option<u64>,
+    pub message: String,
+}
+
+/// SaaS 加速地址组自动测试结果。
+#[derive(Debug, Clone, Serialize)]
+pub struct AddressTestResult {
+    pub ok: bool,
+    pub checked_at: DateTime<Utc>,
+    pub items: Vec<AddressTestItem>,
+    pub warnings: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SaasIssue {
     pub code: String,
     pub message: String,
     pub hint: Option<String>,
 }
-
 impl SaasIssue {
     pub fn blocking(code: &str, message: impl Into<String>, hint: Option<String>) -> Self {
         Self {

@@ -199,6 +199,98 @@ pub struct UseTunnelRequest {
     pub tunnel_id: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct SaveRouteRequest {
+    pub hostname: String,
+    #[serde(default)]
+    pub path: String,
+    pub service: String,
+    #[serde(default)]
+    pub original_hostname: Option<String>,
+    #[serde(default)]
+    pub original_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeleteRouteRequest {
+    pub hostname: String,
+    #[serde(default)]
+    pub path: String,
+}
+
+/// 新增或修改指定隧道的应用路由（Cloudflare 远程 ingress）。
+pub async fn save_route(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<CurrentUser>,
+    Path(tunnel_id): Path<String>,
+    Json(payload): Json<SaveRouteRequest>,
+) -> AppResult<impl IntoResponse> {
+    let detail = state
+        .tunnel
+        .save_cloudflare_route(
+            &tunnel_id,
+            &payload.hostname,
+            &payload.path,
+            &payload.service,
+            payload.original_hostname.as_deref(),
+            payload.original_path.as_deref(),
+        )
+        .await?;
+    state.logs.info(
+        "tunnel",
+        format!(
+            "{} 更新隧道 {} 的应用路由：{} {} → {}",
+            user.username,
+            tunnel_id,
+            payload.hostname,
+            if payload.path.trim().is_empty() {
+                "/"
+            } else {
+                payload.path.trim()
+            },
+            payload.service
+        ),
+    );
+    Ok(ok(json!({
+        "message": "应用路由已写入 Cloudflare",
+        "detail": detail,
+    })))
+}
+
+/// 删除指定隧道的一条应用路由。
+pub async fn delete_route(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<CurrentUser>,
+    Path(tunnel_id): Path<String>,
+    Json(payload): Json<DeleteRouteRequest>,
+) -> AppResult<impl IntoResponse> {
+    if payload.hostname.trim().is_empty() {
+        return Err(AppError::bad_request("不能删除 catch-all 默认规则"));
+    }
+    let detail = state
+        .tunnel
+        .delete_cloudflare_route(&tunnel_id, &payload.hostname, &payload.path)
+        .await?;
+    state.logs.info(
+        "tunnel",
+        format!(
+            "{} 删除隧道 {} 的应用路由：{} {}",
+            user.username,
+            tunnel_id,
+            payload.hostname,
+            if payload.path.trim().is_empty() {
+                "/"
+            } else {
+                payload.path.trim()
+            }
+        ),
+    );
+    Ok(ok(json!({
+        "message": "应用路由已删除",
+        "detail": detail,
+    })))
+}
+
 /// 使用 Cloudflare 返回的 Tunnel Token 切换当前隧道（不自动重启）。
 pub async fn use_cloudflare_tunnel(
     State(state): State<Arc<AppState>>,

@@ -54,7 +54,7 @@
           '<div class="fs-11 muted mt-4">重启 ' + CFT.fmt.num(status.restarts || 0) + ' 次</div></div>' +
       '</div>' +
       (missingCredentials ? '<div class="warning-banner">' + CFT.icon('key') + '<span><strong>还没有配置 Cloudflare 凭证。</strong>这里需要两个不同的 Token：<strong>Tunnel Token</strong> 负责让 cloudflared 建立连接；<strong>账号 API Token</strong> 负责读取隧道名称、状态和 ingress 配置。两者都在同一弹窗中填写。</span><button class="topcoat-button topcoat-button--sm" data-act="token" type="button">配置凭证</button></div>' : '') +
-      (needsApiToken ? '<div class="warning-banner">' + CFT.icon('key') + '<span><strong>还差 Cloudflare 账号 API Token。</strong>Tunnel Token 只用于 cloudflared 建立连接；读取隧道名称、状态和配置需要再配置一个具备 <span class="topcoat-code">Cloudflare Tunnel:Read</span> 权限的账号 API Token。</span><button class="topcoat-button topcoat-button--sm" data-act="token" type="button">配置账号 API</button></div>' : '') +
+      (needsApiToken ? '<div class="warning-banner">' + CFT.icon('key') + '<span><strong>还差 Cloudflare 账号 API Token。</strong>Tunnel Token 只用于 cloudflared 建立连接；读取隧道列表、应用路由并直接写入路由，需要配置具备 <span class="topcoat-code">Cloudflare Tunnel:Read</span> 与 <span class="topcoat-code">Cloudflare Tunnel:Write</span> 权限的账号 API Token。</span><button class="topcoat-button topcoat-button--sm" data-act="token" type="button">配置账号 API</button></div>' : '') +
       (cfError ? '<div class="warning-banner" style="border-color:rgba(255,95,109,.28);background:var(--red-soft);color:var(--red);">' + CFT.icon('alert') + '<span>' + CFT.escape(cfError) + '</span><button class="topcoat-button topcoat-button--sm" data-act="token" type="button">检查账号 API</button></div>' : '') +
       (binary && binary.update_available ? '<div class="warning-banner">' + CFT.icon('download') + '<span>cloudflared 有新版本：当前 <span class="mono">' + CFT.escape(binary.version || '未知') + '</span> → 最新 <span class="mono">' + CFT.escape(binary.latest_version || '') + '</span>。建议更新后重启隧道。</span><button class="topcoat-button topcoat-button--sm" data-act="update-binary" type="button">立即更新</button></div>' : '') +
       (status.last_error ? '<div class="warning-banner" style="border-color:rgba(255,95,109,.28);background:var(--red-soft);color:var(--red);">' + CFT.icon('alert') + '<span>' + CFT.escape(status.last_error) + '</span></div>' : '') +
@@ -103,82 +103,89 @@
       : 'https://one.dash.cloudflare.com/';
   }
 
-  function cfTunnelTable() {
-    const rows = cfUi.tunnels.map((tunnel) => {
-      const selected = tunnel.id === cfUi.selectedId;
-      return '<tr class="cf-tunnel-row' + (selected ? ' is-selected' : '') + '">' +
-        '<td><div class="cf-tunnel-name">' + CFT.escape(tunnel.name || '未命名隧道') +
-          (tunnel.is_current ? ' <span class="topcoat-badge topcoat-badge--info">当前使用</span>' : '') +
-          '</div><div class="fs-11 muted mono">' + CFT.escape(tunnel.id) + '</div></td>' +
-        '<td>' + cfStatusBadge(tunnel.status) + '</td>' +
-        '<td class="mono">' + CFT.fmt.num(tunnel.connections || 0) + '</td>' +
-        '<td class="fs-11 muted">' + CFT.escape(cfSourceLabel(tunnel.config_src)) + '</td>' +
-        '<td class="cell-actions"><button class="topcoat-button topcoat-button--ghost topcoat-button--sm" data-act="cf-detail" data-id="' + CFT.escape(tunnel.id) + '" type="button">查看路由</button>' +
-          '<button class="topcoat-button topcoat-button--sm" data-act="cf-use" data-id="' + CFT.escape(tunnel.id) + '" type="button">使用此隧道</button></td>' +
-        '</tr>';
+  function cfTunnelOptions() {
+    return cfUi.tunnels.map(function (tunnel) {
+      return '<option value="' + CFT.escape(tunnel.id) + '"' + (tunnel.id === cfUi.selectedId ? ' selected' : '') + '>' +
+        CFT.escape(tunnel.name || '未命名隧道') + (tunnel.is_current ? ' · 当前使用' : '') +
+        (tunnel.status ? ' · ' + CFT.escape(tunnel.status) : '') + '</option>';
     }).join('');
-    return '<div class="topcoat-table-wrap"><table class="topcoat-table cf-tunnel-table"><thead><tr>' +
-      '<th>隧道名称 / ID</th><th>状态</th><th>连接</th><th>配置来源</th><th style="width:210px;">操作</th>' +
-      '</tr></thead><tbody>' + rows + '</tbody></table></div>';
   }
 
-  function cfRouteTable(detail) {
-    if (!detail.routes || !detail.routes.length) {
-      return CFT.empty('这个隧道还没有应用路由', '到 Cloudflare Zero Trust → Networks → Tunnels 选择该隧道，在 Public Hostname 添加域名和本地服务地址', 'route');
+  function cfRouteRows(detail) {
+    if (!detail || !detail.routes || !detail.routes.length) {
+      return '<div class="cf-empty-inline">' + CFT.icon('route') +
+        '<div><strong>这个隧道还没有应用路由</strong><div class="fs-11 muted mt-4">添加一条「公网域名 → 本地服务」，Cloudflare 边缘收到请求后会转发到 cloudflared。</div></div>' +
+        '<button class="topcoat-button topcoat-button--cta topcoat-button--sm" data-act="cf-route-add" type="button">' + CFT.icon('plus') + '新增路由</button></div>';
     }
-    const rows = detail.routes.map((route) => {
-      const host = route.hostname
-        ? '<span class="mono">' + CFT.escape(route.hostname) + '</span>'
-        : '<span class="muted">*（默认规则）</span>';
+    const rows = detail.routes.map(function (route, index) {
+      const isCatchAll = !route.hostname;
+      const host = isCatchAll
+        ? '<span class="muted">*（catch-all 默认规则）</span>'
+        : '<span class="mono">' + CFT.escape(route.hostname) + '</span>';
       const path = route.path ? '<span class="mono fs-11">' + CFT.escape(route.path) + '</span>' : '<span class="muted">/</span>';
       const extra = route.origin_request
         ? ' <span class="topcoat-badge topcoat-badge--muted" title="' + CFT.escape(JSON.stringify(route.origin_request)) + '">originRequest</span>'
         : '';
-      return '<tr><td>' + host + '</td><td>' + path + '</td><td><span class="mono fs-11">' + CFT.escape(route.service) + '</span>' + extra + '</td></tr>';
+      const actions = isCatchAll
+        ? '<span class="fs-11 muted">保留规则</span>'
+        : '<button class="topcoat-button topcoat-button--ghost topcoat-button--sm" data-act="cf-route-edit" data-index="' + index + '" type="button">编辑</button>' +
+          '<button class="topcoat-button topcoat-button--ghost topcoat-button--sm cf-route-delete" data-act="cf-route-delete" data-index="' + index + '" type="button">删除</button>';
+      return '<tr' + (isCatchAll ? ' class="cf-route-catchall"' : '') + '><td>' + host + '</td><td>' + path + '</td>' +
+        '<td><span class="mono fs-11">' + CFT.escape(route.service) + '</span>' + extra + '</td>' +
+        '<td class="cell-actions">' + actions + '</td></tr>';
     }).join('');
     return '<div class="topcoat-table-wrap"><table class="topcoat-table cf-route-table"><thead><tr>' +
-      '<th>公网域名（hostname）</th><th>路径</th><th>本地服务（service）</th>' +
+      '<th>公网域名（hostname）</th><th>路径</th><th>本地服务（service）</th><th style="width:150px;">操作</th>' +
       '</tr></thead><tbody>' + rows + '</tbody></table></div>';
   }
 
-  function cfDetailPanel() {
-    if (!cfUi.selectedId) {
-      return '<div class="cf-detail-placeholder">' + CFT.icon('route') +
-        '<div><strong>选择左侧隧道查看应用路由</strong><div class="fs-11 muted mt-4">读取 Cloudflare 远程 ingress，展示「公网域名 → 本地服务」映射；本页只读，不会改动线上配置。</div></div></div>';
-    }
-    if (cfUi.detailBusy) return CFT.loading('读取隧道与 ingress 配置…');
-    if (cfUi.detailError) return '<div class="warning-banner" style="border-color:rgba(255,95,109,.28);background:var(--red-soft);color:var(--red);">' + CFT.icon('alert') + '<span>' + CFT.escape(cfUi.detailError) + '</span></div>';
-    if (!cfUi.detail) return '';
-    const tunnel = cfUi.detail.tunnel;
-    return '<div class="cf-detail-head">' +
-        '<div><div class="cf-detail-title">' + CFT.escape(tunnel.name || '未命名隧道') + ' ' + cfStatusBadge(tunnel.status) +
-          (tunnel.is_current ? ' <span class="topcoat-badge topcoat-badge--info">当前使用</span>' : '') + '</div>' +
-          '<div class="fs-11 muted mono mt-4">' + CFT.escape(tunnel.id) + '</div></div>' +
-        '<button class="topcoat-button topcoat-button--sm" data-act="cf-use" data-id="' + CFT.escape(tunnel.id) + '" type="button" ' +
-          (cfUi.detail.token_available ? '' : 'disabled title="Cloudflare 未返回该隧道的 Token"') + '>使用此隧道</button>' +
+  function cfWorkspace() {
+    if (!cfUi.tunnels.length) return '';
+    const detail = cfUi.detail;
+    const selected = cfUi.tunnels.find((tunnel) => tunnel.id === cfUi.selectedId);
+    const summary = detail && detail.tunnel ? detail.tunnel : selected;
+    const current = summary && summary.is_current;
+    const canWrite = !!(summary && summary.config_src !== 'local');
+    return '<div class="cf-workspace">' +
+      '<div class="cf-workspace-head">' +
+        '<div class="cf-workspace-picker"><label class="topcoat-label">选择 Tunnel</label>' +
+          '<select class="topcoat-select" data-act="cf-select">' + cfTunnelOptions() + '</select></div>' +
+        '<div class="cf-workspace-meta">' +
+          (summary
+            ? cfStatusBadge(summary.status) +
+              '<span class="fs-11 muted">连接 ' + CFT.fmt.num(summary.connections || 0) + '</span>' +
+              '<span class="fs-11 muted">' + CFT.escape(cfSourceLabel(summary.config_src)) + '</span>' +
+              (current ? '<span class="topcoat-badge topcoat-badge--info">当前使用</span>' : '')
+            : '') +
+        '</div>' +
+        '<div class="cf-workspace-actions">' +
+          '<button class="topcoat-button topcoat-button--ghost topcoat-button--sm" data-act="cf-refresh" type="button"' + (cfUi.busy ? ' disabled' : '') + '>' + CFT.icon('refresh') + '同步</button>' +
+          '<button class="topcoat-button topcoat-button--cta topcoat-button--sm" data-act="cf-route-add" type="button"' + (canWrite ? '' : ' disabled title="本地配置隧道不支持远程写入"') + '>' + CFT.icon('plus') + '新增路由</button>' +
+        '</div>' +
       '</div>' +
-      '<div class="info-pairs cf-detail-pairs">' +
-        '<div><div class="info-pair__label">连接数</div><div class="info-pair__value mono">' + CFT.fmt.num(tunnel.connections || 0) + '</div></div>' +
-        '<div><div class="info-pair__label">配置来源</div><div class="info-pair__value">' + CFT.escape(cfSourceLabel(tunnel.config_src)) + '</div></div>' +
-        '<div><div class="info-pair__label">Tunnel Token</div><div class="info-pair__value">' + (cfUi.detail.token_available ? 'Cloudflare 已返回，可一键切换' : '未返回，需要手动粘贴') + '</div></div>' +
-        '<div><div class="info-pair__label">ingress 规则</div><div class="info-pair__value">' + (cfUi.detail.config_loaded ? CFT.fmt.num((cfUi.detail.routes || []).length) + ' 条' : '未读取') + '</div></div>' +
-      '</div>' +
-      (cfUi.detail.error ? '<div class="warning-banner">' + CFT.icon('info') + '<span>' + CFT.escape(cfUi.detail.error) + '</span></div>' : '') +
-      (!cfUi.detail.token_available ? '<div class="warning-banner">' + CFT.icon('key') + '<span><strong>无法一键读取该隧道的 Token。</strong>读取 Tunnel Token 需要 <span class="topcoat-code">Cloudflare Tunnel:Write</span>；当前账号 API Token 可能只有只读权限。请到 Cloudflare Zero Trust → Networks → Tunnels 选择该隧道，复制安装命令中的 Token 后通过「凭证配置」手动粘贴。</span></div>' : '') +
-      '<div class="cf-detail-section-title">应用路由 <span class="fs-11 muted">（hostname → service）</span></div>' +
-      cfRouteTable(cfUi.detail);
+      (summary ? '<div class="cf-workspace-mono"><span class="mono">' + CFT.escape(summary.id) + '</span>' +
+        (!current ? '<button class="topcoat-button topcoat-button--sm" data-act="cf-use" data-id="' + CFT.escape(summary.id) + '" type="button"' + (detail && !detail.token_available ? ' disabled title="Cloudflare 未返回该隧道的 Token"' : '') + '>设为当前隧道</button>' : '') +
+        '</div>' : '') +
+      (summary && summary.config_src === 'local' ? '<div class="warning-banner">' + CFT.icon('alert') + '<span>该隧道使用 <strong>本地配置文件</strong>，Cloudflare 远程 ingress 不会生效。请先在 Tunnel 侧改用远程配置。</span></div>' : '') +
+      (cfUi.detailBusy ? CFT.loading('读取隧道 ingress…') :
+        cfUi.detailError
+          ? '<div class="warning-banner" style="border-color:rgba(255,95,109,.28);background:var(--red-soft);color:var(--red);">' + CFT.icon('alert') + '<span>' + CFT.escape(cfUi.detailError) + '</span><button class="topcoat-button topcoat-button--sm" data-act="cf-detail" data-id="' + CFT.escape(cfUi.selectedId || '') + '" type="button">重试</button></div>'
+          : cfRouteRows(detail)) +
+      '<div class="cf-workspace-foot">' + CFT.icon('info') +
+        '<span>路由直接写入 Cloudflare 远程 ingress；支持 http/https/tcp/ssh/rdp/smb/unix/http_status。catch-all 固定保留在最后。写入需要 <span class="topcoat-code">Cloudflare Tunnel:Write</span> 权限。</span></div>' +
+    '</div>';
   }
 
   function cloudflareCard() {
     const header = '<div class="topcoat-card__header"><div>' +
-        '<div class="topcoat-card__title">' + CFT.icon('cloud') + '内网穿透 · Cloudflare 隧道与应用路由</div>' +
-        '<div class="fs-11 muted mt-4">从 Cloudflare 账号读取隧道列表、隧道名称和 ingress，选择后可直接切换当前 Tunnel Token</div>' +
+        '<div class="topcoat-card__title">' + CFT.icon('route') + '应用路由工作台</div>' +
+        '<div class="fs-11 muted mt-4">选择 Tunnel，直接维护 Cloudflare 远程 ingress：公网域名 → 本地服务</div>' +
       '</div><div class="row gap-8" style="align-items:center;">' +
         (cfUi.cf && cfUi.cf.api_token_set
           ? '<span class="topcoat-badge topcoat-badge--success">账号 API 已配置</span>'
           : '<span class="topcoat-badge topcoat-badge--warn">账号 API 未配置</span>') +
         '<button class="topcoat-button topcoat-button--ghost topcoat-button--sm" data-act="cf-refresh" type="button"' + (cfUi.busy ? ' disabled' : '') + '>' + CFT.icon('refresh') + '同步隧道</button>' +
-        '<button class="topcoat-button topcoat-button--sm" data-act="token" type="button">' + CFT.icon('key') + '凭证配置</button>' +
+        '<button class="topcoat-button topcoat-button--sm" data-act="token" type="button">' + CFT.icon('key') + '凭证</button>' +
       '</div></div>';
 
     if (!cfUi.cf) {
@@ -189,7 +196,7 @@
     let body = '';
     if (!cf.api_token_set) {
       body = '<div class="warning-banner">' + CFT.icon('key') +
-        '<span><strong>这里就是 Cloudflare 内网穿透的配置入口。</strong>要读取账号下的隧道列表和应用路由，需要填写 <strong>Account ID</strong> 与具备 <span class="topcoat-code">Cloudflare Tunnel:Read</span> 权限的 <strong>账号 API Token</strong>。Tunnel Token 只负责连接，不能列出账号隧道。</span>' +
+        '<span><strong>这里就是 Cloudflare 内网穿透的配置入口。</strong>要读取账号下的隧道列表、应用路由并直接写入路由，需要填写 <strong>Account ID</strong> 与具备 <span class="topcoat-code">Cloudflare Tunnel:Read</span> 和 <span class="topcoat-code">Cloudflare Tunnel:Write</span> 权限的 <strong>账号 API Token</strong>。Tunnel Token 只负责连接，不能列出账号隧道。</span>' +
         '<button class="topcoat-button topcoat-button--sm" data-act="token" type="button">配置账号 API</button></div>' +
         '<div class="cf-config-steps">' +
           '<div class="cf-config-step"><b>1</b><div><strong>获取 Account ID</strong><div class="fs-11 muted">Cloudflare 控制台右侧栏或任意域名 Overview 页面底部可复制 32 位 Account ID。</div></div></div>' +
@@ -211,25 +218,13 @@
         '<div><strong>已就绪，可以读取 Cloudflare 账号下的隧道</strong><div class="fs-11 muted mt-4">同步后会列出隧道名称、状态、连接数和配置来源，并可查看每条隧道的 Public Hostname。</div></div>' +
         '<button class="topcoat-button topcoat-button--cta topcoat-button--sm" data-act="cf-refresh" type="button">' + CFT.icon('refresh') + '从 Cloudflare 同步隧道</button></div>';
     } else if (!cfUi.tunnels.length) {
-      body = CFT.empty('账号下没有找到隧道', '请确认 Account ID 正确、API Token 具备 Cloudflare Tunnel:Read 权限，或先到 Cloudflare 创建 Tunnel', 'cloud') +
+      body = CFT.empty('账号下没有找到隧道', '请确认 Account ID 正确、API Token 具备 Cloudflare Tunnel:Read 权限（维护路由还需 Tunnel:Write），或先到 Cloudflare 创建 Tunnel', 'cloud') +
         '<div class="text-center mt-8"><a class="topcoat-button topcoat-button--ghost topcoat-button--sm" href="' + cfConsoleUrl() + '" target="_blank" rel="noopener">' + CFT.icon('external') + '打开 Cloudflare 创建隧道</a></div>';
     } else {
       body = '<div class="cf-account-line"><span class="fs-11 muted">Account ID</span> <span class="mono fs-11">' + CFT.escape(cf.account_id || '从 Tunnel Token 解析') + '</span>' +
         '<span class="fs-11 muted">共 ' + CFT.fmt.num(cfUi.tunnels.length) + ' 条隧道</span>' +
         '<a class="cf-link" href="' + cfConsoleUrl() + '" target="_blank" rel="noopener">' + CFT.icon('external') + 'Cloudflare 控制台</a></div>' +
-        '<div class="cf-tunnel-layout">' +
-          '<div class="cf-tunnel-list">' + cfTunnelTable() + '</div>' +
-          '<div class="cf-tunnel-detail">' + cfDetailPanel() + '</div>' +
-        '</div>' +
-        '<div class="cf-route-example">' +
-          '<div class="cf-route-example__title">' + CFT.icon('route') + '应用路由示例</div>' +
-          '<div class="cf-route-example__grid">' +
-            '<div><span class="fs-11 muted">公网域名</span><div class="mono">app.example.com</div></div>' +
-            '<div class="cf-route-arrow">→</div>' +
-            '<div><span class="fs-11 muted">本地服务</span><div class="mono">http://192.168.1.10:8080</div></div>' +
-          '</div>' +
-          '<div class="fs-11 muted mt-8">路径可选，例如 <span class="topcoat-code">/api/*</span>；SSH 可填 <span class="topcoat-code">ssh://127.0.0.1:22</span>。以上只是示例，实际路由以 Cloudflare 返回的 ingress 为准。本页只读，新增或修改请到 Cloudflare Zero Trust → Networks → Tunnels → Public Hostname。</div>' +
-        '</div>';
+        cfWorkspace();
     }
 
     return header + '<div class="topcoat-card__body">' + body + '</div>';
@@ -262,7 +257,7 @@
           '<dt>隧道 ID</dt><dd class="mono" style="font-size:11px;">' + CFT.escape((cf && cf.tunnel_id) || '—') + '</dd>' +
           '<dt>边缘地址</dt><dd class="mono" style="font-size:11px;">由 cloudflared 自动选择（测速节点用于 DNS 优选）</dd>' +
         '</div>' +
-        '<div class="safety-note mt-16">' + CFT.icon('info') + '<span>Tunnel Token 在服务端以 AES-256-GCM 加密保存，并通过 <span class="topcoat-code">TUNNEL_TOKEN</span> 环境变量传递给子进程，不会出现在命令行或日志中。账号 API Token 与 DNS 更新共用，需要额外具备 Cloudflare Tunnel:Read 权限。</span></div>' +
+        '<div class="safety-note mt-16">' + CFT.icon('info') + '<span>Tunnel Token 在服务端以 AES-256-GCM 加密保存，并通过 <span class="topcoat-code">TUNNEL_TOKEN</span> 环境变量传递给子进程，不会出现在命令行或日志中。账号 API Token 与 DNS 更新共用，读取隧道需要 <span class="topcoat-code">Cloudflare Tunnel:Read</span>，直接维护应用路由还需要 <span class="topcoat-code">Cloudflare Tunnel:Write</span>。</span></div>' +
       '</div>';
   }
 
@@ -319,19 +314,19 @@
         '<div class="page" id="tunnel-page">' +
           '<div class="page-header">' +
             '<div><div class="page-title-row"><h1 class="page-title">内网穿透</h1><span class="topcoat-badge topcoat-badge--muted" id="tunnel-header-badge">—</span></div>' +
-            '<div class="page-subtitle">托管内置 cloudflared，读取 Cloudflare 隧道名称与应用路由</div></div>' +
+            '<div class="page-subtitle">统一管理 cloudflared 连接、Tunnel 选择与 Cloudflare 应用路由</div></div>' +
             '<div class="page-actions">' +
               '<button class="topcoat-button topcoat-button--sm" data-act="refresh" type="button">' + CFT.icon('refresh') + '刷新</button>' +
             '</div>' +
           '</div>' +
-          '<div class="topcoat-card" id="tunnel-cloudflare-card" style="margin-bottom:16px;">' +
+          '<div class="topcoat-card" id="tunnel-cloudflare-card">' +
             cloudflareCard() +
           '</div>' +
-          '<div class="tunnel-hero">' +
+          '<div class="tunnel-hero" style="margin-top:16px;">' +
             '<div class="topcoat-card" id="tunnel-status-card">' + CFT.loading('读取隧道状态…') + '</div>' +
             '<div class="topcoat-card" id="tunnel-params-card">' + CFT.loading('读取运行参数…') + '</div>' +
           '</div>' +
-          '<div class="dash-grid">' +
+          '<div class="dash-grid" style="margin-top:16px;">' +
             '<div class="topcoat-card">' +
               '<div class="topcoat-card__header"><div class="topcoat-card__title">' + CFT.icon('terminal') + '实时日志' +
                 '<span class="topcoat-card__subtitle" id="tunnel-log-count"></span></div>' +
@@ -618,6 +613,97 @@
         }
       }
 
+      function openRouteModal(route) {
+        if (!cfUi.selectedId) {
+          CFT.toast('请先选择一个 Tunnel', 'warn');
+          return;
+        }
+        const editing = !!route;
+        const modal = CFT.modal({
+          title: editing ? '编辑应用路由' : '新增应用路由',
+          body: '<form id="cf-route-form" class="settings-form">' +
+            '<div class="topcoat-field"><label class="topcoat-label">公网域名（hostname）</label>' +
+              '<input class="topcoat-input mono" name="hostname" value="' + CFT.escape(route && route.hostname ? route.hostname : '') + '" placeholder="app.example.com" autocomplete="off" required>' +
+              '<div class="topcoat-hint">客户访问的完整域名，必须已托管在当前 Cloudflare 账号。</div></div>' +
+            '<div class="topcoat-field"><label class="topcoat-label">路径（可选）</label>' +
+              '<input class="topcoat-input mono" name="path" value="' + CFT.escape(route && route.path ? route.path : '') + '" placeholder="/ 或 /api/*" autocomplete="off">' +
+              '<div class="topcoat-hint">留空或 / 表示该域名根路径；同域名可配置多条路径规则。</div></div>' +
+            '<div class="topcoat-field"><label class="topcoat-label">本地服务（service）</label>' +
+              '<input class="topcoat-input mono" name="service" value="' + CFT.escape(route && route.service ? route.service : '') + '" placeholder="http://127.0.0.1:8080" autocomplete="off" required>' +
+              '<div class="topcoat-hint">支持 http://、https://、tcp://、ssh://、rdp://、smb://、unix:、http_status:404。</div></div>' +
+            '<div class="safety-note">' + CFT.icon('alert') + '<span>会直接读取并覆盖 Cloudflare 远程 ingress，其他路由和 catch-all 会保留。写入需要 <span class="topcoat-code">Cloudflare Tunnel:Write</span> 权限。</span></div>' +
+            '<div class="login-error" data-error style="min-height:16px;"></div>' +
+          '</form>',
+          footer: '<button class="topcoat-button" data-act="cancel" type="button">取消</button>' +
+            '<button class="topcoat-button topcoat-button--cta" data-act="save" type="button">' + (editing ? '保存修改' : '添加路由') + '</button>'
+        });
+        const form = modal.el.querySelector('#cf-route-form');
+        const save = modal.el.querySelector('[data-act="save"]');
+        const errorBox = modal.el.querySelector('[data-error]');
+        modal.el.querySelector('[data-act="cancel"]').onclick = modal.close;
+        save.onclick = async () => {
+          const hostname = form.elements.hostname.value.trim();
+          const path = form.elements.path.value.trim();
+          const service = form.elements.service.value.trim();
+          if (!hostname || !service) {
+            errorBox.textContent = '请填写公网域名和本地服务地址';
+            errorBox.classList.add('visible');
+            return;
+          }
+          CFT.setBusy(save, true, '写入中…');
+          errorBox.classList.remove('visible');
+          try {
+            const result = await api.tunnel.saveRoute(cfUi.selectedId, {
+              hostname,
+              path,
+              service,
+              original_hostname: editing ? route.hostname : null,
+              original_path: editing ? (route.path || '') : null
+            });
+            cfUi.detail = result || cfUi.detail;
+            modal.close();
+            CFT.toast(editing ? '应用路由已更新' : '应用路由已添加', 'success');
+            paintCloudflare();
+            await refreshCloudflare();
+            await refresh(true);
+          } catch (error) {
+            errorBox.textContent = error.message;
+            errorBox.classList.add('visible');
+            CFT.setBusy(save, false);
+          }
+        };
+        setTimeout(() => form.elements.hostname.focus(), 60);
+      }
+
+      async function deleteRoute(button, index) {
+        const route = cfUi.detail && cfUi.detail.routes ? cfUi.detail.routes[index] : null;
+        if (!route || !route.hostname) {
+          CFT.toast('默认 catch-all 规则不能删除', 'warn');
+          return;
+        }
+        const confirmed = await CFT.confirm({
+          title: '删除应用路由',
+          message: '将从 Cloudflare 远程 ingress 删除「' + route.hostname + (route.path || '/') + ' → ' + route.service + '」。删除后该域名立即无法通过此隧道访问。是否继续？',
+          confirmText: '删除路由',
+          danger: true
+        });
+        if (!confirmed) return;
+        CFT.setBusy(button, true, '删除中…');
+        try {
+          const result = await api.tunnel.deleteRoute(cfUi.selectedId, {
+            hostname: route.hostname,
+            path: route.path || ''
+          });
+          cfUi.detail = result || cfUi.detail;
+          CFT.toast('应用路由已删除', 'success');
+          paintCloudflare();
+          await refresh(true);
+        } catch (error) {
+          CFT.toast(error.message, 'error', 8000);
+          if (button && button.isConnected) CFT.setBusy(button, false);
+        }
+      }
+
       function openParamsModal() {
         const status = state.status || {};
         const configured = status.protocol || 'http2';
@@ -679,42 +765,78 @@
         const cf = cfUi.cf || {};
         const hasTunnel = !!status.token_set;
         const hasApi = !!cf.api_token_set;
+        const hasAccount = !!cf.account_id;
+        const hasAny = hasTunnel || hasApi || hasAccount;
+        const showFields = !hasAny || (focusApi && !hasApi);
+        const credentialSummary =
+          '<div class="credential-summary">' +
+            '<div class="credential-summary__row"><span class="credential-summary__label">Tunnel Token</span>' +
+              '<span class="topcoat-badge ' + (hasTunnel ? 'topcoat-badge--success' : 'topcoat-badge--warn') + '">' + (hasTunnel ? '已加密保存' : '未配置') + '</span>' +
+              '<span class="fs-11 muted mono">' + CFT.escape(cf.tunnel_token_preview || (hasTunnel ? '已配置，无需重复填写' : '用于 cloudflared 建立连接')) + '</span></div>' +
+            '<div class="credential-summary__row"><span class="credential-summary__label">账号 API Token</span>' +
+              '<span class="topcoat-badge ' + (hasApi ? 'topcoat-badge--success' : 'topcoat-badge--warn') + '">' + (hasApi ? '已加密保存' : '未配置') + '</span>' +
+              '<span class="fs-11 muted">' + (hasApi ? '读取隧道、ingress 与 DNS 时自动复用' : '用于读取隧道列表与应用路由') + '</span></div>' +
+            '<div class="credential-summary__row"><span class="credential-summary__label">Account ID</span>' +
+              '<span class="topcoat-badge ' + (hasAccount ? 'topcoat-badge--success' : 'topcoat-badge--warn') + '">' + (hasAccount ? '已配置' : '未配置') + '</span>' +
+              '<span class="fs-11 muted mono">' + CFT.escape(cf.account_id || '填写一次后自动复用') + '</span></div>' +
+            (hasAny ? '<div class="credential-summary__actions"><span class="fs-11 muted">内网穿透与 SaaS 共用这份凭证，保存后所有页面自动复用。</span><button class="topcoat-button topcoat-button--ghost topcoat-button--sm" data-act="toggle-credentials" type="button">' + CFT.icon('settings') + (showFields ? '收起' : '更换凭证或账号') + '</button></div>' : '') +
+          '</div>';
         const modal = CFT.modal({
           title: 'Cloudflare 凭证与 Account ID',
           body: '<form id="tunnel-token-form" class="settings-form">' +
+            credentialSummary +
+            '<div class="credential-fields"' + (showFields ? '' : ' style="display:none;"') + '>' +
             '<div class="topcoat-field"><label class="topcoat-label">Cloudflare Tunnel Token（连接凭证）</label>' +
               '<input class="topcoat-text-input topcoat-text-input--mono" name="token" type="password" placeholder="' + (hasTunnel ? '已配置，留空保持不变' : '粘贴隧道 Token（eyJ...）') + '" autocomplete="off">' +
               '<div class="topcoat-hint">在 Cloudflare Zero Trust → Networks → Tunnels 创建隧道后获取。它只负责让 cloudflared 建立连接，不能读取隧道名称或配置。</div></div>' +
             '<div class="topcoat-field"><label class="topcoat-label">Cloudflare Account ID</label>' +
               '<input class="topcoat-text-input topcoat-text-input--mono" name="account_id" value="' + CFT.escape(cf.account_id || '') + '" placeholder="32 位十六进制 Account ID" autocomplete="off">' +
-              '<div class="topcoat-hint">用于列出账号下的隧道。可在 Cloudflare 控制台右侧栏或域名 Overview 页面底部复制；留空时会尝试从 Tunnel Token 自动解析。</div></div>' +
+              '<div class="topcoat-hint">用于列出账号下的隧道。可在 Cloudflare 控制台右侧栏或域名 Overview 页面底部复制；只需填写一次。</div></div>' +
             '<div class="topcoat-field"><label class="topcoat-label">Cloudflare 账号 API Token（管理凭证）</label>' +
-              '<input class="topcoat-text-input topcoat-text-input--mono" name="api_token" type="password" placeholder="' + (hasApi ? '已配置，留空保持不变' : '粘贴 Cloudflare API Token（读取隧道列表/路由所需）') + '" autocomplete="off">' +
-              '<div class="topcoat-hint">用于读取隧道列表、名称、状态和 ingress。建议在 Cloudflare「我的个人资料 → API 令牌」创建，权限至少包含 <span class="topcoat-code">Cloudflare Tunnel:Read</span>；「使用此隧道」读取 Token 还需要 <span class="topcoat-code">Cloudflare Tunnel:Write</span>。如同时用于 DNS 更新，再勾选 <span class="topcoat-code">Zone:Read</span> 与 <span class="topcoat-code">DNS:Edit</span>。与 DNS 更新页共用同一份 Token。</div>' +
+              '<input class="topcoat-text-input topcoat-text-input--mono" name="api_token" type="password" placeholder="' + (hasApi ? '已配置，留空保持不变' : '粘贴 Cloudflare API Token（读取和写入隧道/路由所需）') + '" autocomplete="off">' +
+              '<div class="topcoat-hint">用于读取隧道列表、名称、状态和 ingress，以及写入应用路由。权限至少包含 <span class="topcoat-code">Cloudflare Tunnel:Read</span>，直接维护应用路由还需要 <span class="topcoat-code">Cloudflare Tunnel:Write</span>。如同时用于 DNS 更新，再勾选 <span class="topcoat-code">Zone:Read</span> 与 <span class="topcoat-code">DNS:Edit</span>。与 DNS 更新页、SaaS 页共用同一份 Token。</div>' +
               '<div class="mt-8"><a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener" class="fs-11" style="display:inline-flex;align-items:center;gap:5px;">前往 Cloudflare 创建 API Token' + CFT.icon('external', 'inline-icon') + '</a></div></div>' +
-            '<label class="topcoat-checkbox"><input type="checkbox" name="restart" ' + (status.running ? 'checked' : '') + '><span class="topcoat-checkbox__box"></span><span>保存后立即重启隧道使 Tunnel Token 生效</span></label>' +
+            '<label class="topcoat-checkbox"><input type="checkbox" name="restart" ' + (status.running ? 'checked' : '') + '><span class="topcoat-checkbox__box"></span><span>更换 Tunnel Token 后立即重启隧道使其生效</span></label>' +
+            '</div>' +
             '<div class="login-error" data-error style="min-height:16px;"></div>' +
           '</form>',
-          footer: '<button class="topcoat-button" data-act="cancel" type="button">取消</button>' +
-            '<button class="topcoat-button topcoat-button--cta" data-act="save" type="button">验证并加密保存</button>'
+          footer: '<button class="topcoat-button" data-act="cancel" type="button">关闭</button>' +
+            '<button class="topcoat-button topcoat-button--cta" data-act="save" type="button">' + (showFields ? '验证并加密保存' : '完成') + '</button>'
         });
         const form = modal.el.querySelector('#tunnel-token-form');
         const save = modal.el.querySelector('[data-act="save"]');
         const errorBox = modal.el.querySelector('[data-error]');
+        const fields = modal.el.querySelector('.credential-fields');
+        const toggle = modal.el.querySelector('[data-act="toggle-credentials"]');
         modal.el.querySelector('[data-act="cancel"]').onclick = modal.close;
+        if (toggle) {
+          toggle.onclick = () => {
+            const hidden = fields.style.display === 'none';
+            fields.style.display = hidden ? '' : 'none';
+            toggle.innerHTML = CFT.icon('settings') + (hidden ? '收起' : '更换凭证或账号');
+            save.textContent = hidden ? '验证并加密保存' : '完成';
+          };
+        }
         save.onclick = async () => {
+          const editing = !!fields && fields.style.display !== 'none';
+          if (!editing) {
+            modal.close();
+            if (hasAny) CFT.toast('凭证已配置，后续无需重复填写', 'info');
+            return;
+          }
           const token = form.elements.token.value.trim();
           const apiToken = form.elements.api_token.value.trim();
           const accountId = form.elements.account_id.value.trim();
-          if (!token && !apiToken && !accountId) {
-            errorBox.textContent = hasTunnel || hasApi || (cf.account_id || '') ? '没有填写新内容，无需保存' : '请至少填写 Tunnel Token、Account ID 或账号 API Token';
+          const accountChanged = !!accountId && accountId !== (cf.account_id || '');
+          if (!token && !apiToken && !accountChanged) {
+            errorBox.textContent = hasAny ? '没有填写新内容；现有凭证会继续复用' : '请至少填写 Tunnel Token、Account ID 或账号 API Token';
             errorBox.classList.add('visible');
             return;
           }
           CFT.setBusy(save, true, '验证中…');
           errorBox.classList.remove('visible');
           try {
-            if (apiToken || accountId) await api.tunnel.saveApiToken(apiToken, accountId);
+            if (apiToken || accountChanged) await api.tunnel.saveApiToken(apiToken, accountId);
             if (token) {
               await api.tunnel.saveToken(token, form.elements.restart.checked);
             }
@@ -722,8 +844,8 @@
             const saved = [];
             if (token) saved.push('Tunnel Token');
             if (apiToken) saved.push('账号 API Token');
-            if (accountId) saved.push('Account ID');
-            CFT.toast(saved.join('、') + ' 已保存', 'success');
+            if (accountChanged) saved.push('Account ID');
+            CFT.toast(saved.join('、') + ' 已保存，后续自动复用', 'success');
             await refresh(true);
             await refreshCloudflare();
             if (cfUi.cf && cfUi.cf.api_token_set) await syncCloudflareTunnels();
@@ -734,7 +856,10 @@
             CFT.setBusy(save, false);
           }
         };
-        setTimeout(() => (focusApi && !hasApi ? form.elements.api_token : form.elements.token).focus(), 60);
+        setTimeout(() => {
+          if (fields.style.display === 'none') return;
+          (focusApi && !hasApi ? form.elements.api_token : form.elements.token).focus();
+        }, 60);
       }
 
       root.addEventListener('click', async (event) => {
@@ -767,10 +892,23 @@
           await loadTunnelDetail(action.dataset.id);
         } else if (act === 'cf-use') {
           await useCloudflareTunnel(action, action.dataset.id);
+        } else if (act === 'cf-route-add') {
+          openRouteModal(null);
+        } else if (act === 'cf-route-edit') {
+          const route = cfUi.detail && cfUi.detail.routes ? cfUi.detail.routes[Number(action.dataset.index)] : null;
+          if (route) openRouteModal(route);
+        } else if (act === 'cf-route-delete') {
+          await deleteRoute(action, Number(action.dataset.index));
         } else if (act === 'token') {
           openTokenModal(false);
         } else if (act === 'api-token') {
           openTokenModal(true);
+        }
+      });
+
+      root.addEventListener('change', async (event) => {
+        if (event.target.matches('[data-act="cf-select"]')) {
+          await loadTunnelDetail(event.target.value);
         }
       });
 

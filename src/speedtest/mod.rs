@@ -7,6 +7,7 @@ pub mod history;
 pub mod ping;
 pub mod rank;
 pub mod resolver;
+pub mod route;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

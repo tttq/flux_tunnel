@@ -7,6 +7,7 @@
 //! - 加速入口与访问域名必须 DNS only，否则优选不生效；
 //! - 所有写操作先快照、可审计、可回滚，单任务互斥。
 
+pub mod address;
 pub mod preflight;
 pub mod provision;
 pub mod types;

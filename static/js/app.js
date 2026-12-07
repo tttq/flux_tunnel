@@ -8,7 +8,7 @@
   const ROUTES = ['dashboard', 'speedtest', 'dns', 'tunnel', 'saas', 'logs', 'settings'];
   const TITLES = {
     dashboard: '仪表盘',
-    speedtest: '域名测速',
+    speedtest: '域名路由跳点测试',
     dns: 'DNS 更新',
     tunnel: '内网穿透',
     saas: 'SaaS 加速',

@@ -77,7 +77,7 @@
 
   function topNodesTable(nodes) {
     if (!nodes || !nodes.length) {
-      return CFT.empty('暂无测速节点', '在「域名测速」中执行一次测速，即可得到按延迟与下载排序的节点列表', 'gauge');
+      return CFT.empty('暂无测速节点', '在「域名路由跳点测试」中执行一次测速，即可得到按延迟与下载排序的节点列表', 'gauge');
     }
     const rows = nodes.map((node, index) => {
       const rank = index + 1;

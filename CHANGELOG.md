@@ -2,6 +2,23 @@
 
 本项目遵循语义化版本。日期使用本地时区。
 
+## [1.3.0] - 2026-12-07
+
+### 新增
+
+- 内网穿透改为「应用路由工作台」：选择 Tunnel 后可直接新增、编辑、删除 Cloudflare 远程 ingress，支持 `http/https/tcp/ssh/rdp/smb/unix/http_status` 服务校验；保留其他规则与 catch-all，并拒绝覆盖 `config_src=local` 的隧道。
+- 新增 `POST /api/tunnel/cloudflare/tunnels/{id}/routes` 与 `.../routes/delete`，写入需要 `Cloudflare Tunnel:Write`。
+- SaaS 公网主机名支持直接选择当前 Tunnel ingress 中的根路径域名；选择 Tunnel 后自动加载域名，选择 SaaS 主域名后自动推导客户 Zone、回退源和加速入口，客户 Zone 显示为自动识别只读结果。
+- 新增 SaaS 加速地址自动测试：并发检查访问域名、回退源、加速入口与 CNAME 优选目标的 DNS、Cloudflare 边缘和 HTTPS 响应；主页面自动执行，向导第 3 步也自动执行。
+- 域名测速页升级为「域名路由跳点测试」：调用系统 `tracert` / `traceroute` 展示逐跳 IP 与延迟，失败回退到 `ping` TTL；Windows GBK 输出自动解码，边缘节点测速保留为辅助。
+- 新增 `POST /api/saas/address-test`、`POST /api/speedtest/route-trace`。
+- Tunnel 与 SaaS 凭证改为“已配置摘要 + 可选更换”：Tunnel Token、账号 API Token、Account ID 填写一次后，内网穿透、SaaS 与 DNS 更新自动复用；SaaS 独立 Token 仅在跨账号时作为覆盖项。
+
+### 变更
+
+- 内网穿透页面顺序调整为「应用路由工作台 → 运行状态/参数 → 日志与操作记录」，路由维护进入首屏。
+- 配置版本提升至 `1.3.0`，界面版本号同步为 `v1.3.0`。
+
 ## [1.2.1] - 2026-12-07
 
 ### 修复
