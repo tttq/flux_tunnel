@@ -149,6 +149,7 @@ pub async fn apply_all(
         return Err(AppError::bad_request("没有启用自动更新的域名"));
     }
     let mut updated = 0usize;
+    let mut skipped = 0usize;
     let mut errors: Vec<String> = Vec::new();
     for domain in targets {
         let ips = match state.speedtest.best_ips(&domain.id).await {
@@ -163,13 +164,19 @@ pub async fn apply_all(
             .update_domain(&domain.id, ips, &user.username, "manual", false)
             .await
         {
+            Ok(result) if result.skipped => skipped += 1,
             Ok(_) => updated += 1,
             Err(err) => errors.push(format!("{}：{err}", domain.domain)),
         }
     }
     Ok(ok(json!({
         "updated": updated,
+        "skipped": skipped,
         "errors": errors,
-        "message": format!("已更新 {updated} 个域名解析"),
+        "message": if skipped > 0 {
+            format!("已更新 {} 个域名解析，跳过 {} 个 CNAME 托管域名", updated, skipped)
+        } else {
+            format!("已更新 {updated} 个域名解析")
+        },
     })))
 }

@@ -1,5 +1,5 @@
 # CF 隧道加速一体化工具 产品需求文档
-**文档版本**：V1.3.4  
+**文档版本**：V1.3.5  
 **更新日期**：2026-12-07  
 **技术栈**：Rust + Tokio + Axum + Topcoat CSS  
 **适用场景**：Cloudflare Tunnel 内网穿透访问加速、公网域名解析优化、Cloudflare for SaaS 回源与优选入口

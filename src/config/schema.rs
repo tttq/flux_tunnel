@@ -6,7 +6,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-pub const CONFIG_VERSION: &str = "1.3.4";
+pub const CONFIG_VERSION: &str = "1.3.5";
 
 /// 应用全量配置。
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -129,6 +129,8 @@ pub struct DnsUpdateResult {
     pub ips: Vec<String>,
     pub changed: usize,
     pub secondary_checked: bool,
+    /// 主机名已被 CNAME 占用时跳过 A 记录写入：这不是失败，不需要回滚或告警。
+    pub skipped: bool,
     pub message: String,
 }
 
@@ -261,26 +263,52 @@ impl DnsService {
                 continue;
             };
             let zone_id = status.zone_id.clone().unwrap_or_default();
-            match list_records_retry(client, &zone_id, &status.fqdn, 2).await {
-                Ok(records) if !records.is_empty() => {
-                    status.current_ips = records.iter().map(|r| r.content.clone()).collect();
-                    status.proxied = records.iter().all(|r| r.proxied);
-                    status.updated_at = records.iter().filter_map(|r| r.modified_on).max();
-                    if records.len() < status.record_count {
-                        status.status = "partial".to_string();
-                        status.message = Some(format!(
-                            "仅有 {} / {} 条 A 记录，可手动更新补齐",
-                            records.len(),
-                            status.record_count
-                        ));
-                    } else {
-                        status.status = "ok".to_string();
-                        status.message = Some(format!("{} 条 A 记录", records.len()));
+            match list_typed_records_retry(client, &zone_id, None, &status.fqdn, 2).await {
+                Ok(records) => {
+                    // CNAME 与 A 记录互斥；主机名一旦被 CNAME 占用（例如 Tunnel
+                    // 路由写入的 `<tunnel>.cfargotunnel.com`），A 记录更新必须跳过，
+                    // 否则 Cloudflare 会直接拒绝创建 A 记录并返回 code 81054。
+                    if let Some(cname) = records
+                        .iter()
+                        .find(|record| record.record_type.eq_ignore_ascii_case("CNAME"))
+                    {
+                        status.proxied = cname.proxied;
+                        status.updated_at = cname.modified_on;
+                        status.status = "cname".to_string();
+                        let target = cname.content.trim();
+                        let tunnel_managed =
+                            target.to_ascii_lowercase().ends_with(".cfargotunnel.com");
+                        status.message = Some(if tunnel_managed {
+                            format!("CNAME → {target}（Tunnel 路由托管，不参与 A 记录更新）")
+                        } else {
+                            format!("CNAME → {target}（与 A 记录互斥，A 记录更新已跳过）")
+                        });
+                        out.push(status);
+                        continue;
                     }
-                }
-                Ok(_) => {
-                    status.status = "empty".to_string();
-                    status.message = Some("尚无 A 记录，触发更新后将自动创建".to_string());
+                    let a_records: Vec<&CfRecord> = records
+                        .iter()
+                        .filter(|record| record.record_type.eq_ignore_ascii_case("A"))
+                        .collect();
+                    if !a_records.is_empty() {
+                        status.current_ips = a_records.iter().map(|r| r.content.clone()).collect();
+                        status.proxied = a_records.iter().all(|r| r.proxied);
+                        status.updated_at = a_records.iter().filter_map(|r| r.modified_on).max();
+                        if a_records.len() < status.record_count {
+                            status.status = "partial".to_string();
+                            status.message = Some(format!(
+                                "仅有 {} / {} 条 A 记录，可手动更新补齐",
+                                a_records.len(),
+                                status.record_count
+                            ));
+                        } else {
+                            status.status = "ok".to_string();
+                            status.message = Some(format!("{} 条 A 记录", a_records.len()));
+                        }
+                    } else {
+                        status.status = "empty".to_string();
+                        status.message = Some("尚无 A 记录，触发更新后将自动创建".to_string());
+                    }
                 }
                 Err(err) => {
                     status.status = "error".to_string();
@@ -400,7 +428,45 @@ impl DnsService {
 
         let client = self.client().await?;
         let retries = cfg.dns.retry_times.clamp(1, 5);
-        let existing = list_records_retry(&client, &zone.id, &fqdn, retries).await?;
+        let all_records = list_typed_records_retry(&client, &zone.id, None, &fqdn, retries).await?;
+        // 同一主机名上 CNAME 与 A 记录不能共存。常见场景是 Tunnel 路由已经把该
+        // 主机名写成 Proxied CNAME（→ <tunnel>.cfargotunnel.com），此时再创建 A
+        // 记录会被 Cloudflare 拒绝（HTTP 400 / code 81054）。这里先识别并跳过，
+        // 绝不能为了写入 A 记录而删除隧道依赖的 CNAME。
+        if let Some(cname) = all_records
+            .iter()
+            .find(|record| record.record_type.eq_ignore_ascii_case("CNAME"))
+        {
+            let target = cname.content.trim().to_string();
+            let tunnel_managed = target.to_ascii_lowercase().ends_with(".cfargotunnel.com");
+            let message = if tunnel_managed {
+                format!(
+                    "{fqdn} 由 Tunnel 路由以 CNAME 托管（→ {target}），A 记录更新已跳过；如需改为 A 记录，请先在「内网穿透」删除对应路由的 DNS"
+                )
+            } else {
+                format!(
+                    "{fqdn} 已存在 CNAME 记录（→ {target}），Cloudflare 不允许同一主机名同时存在 A 记录，本次更新已跳过；请先在 Cloudflare 处理该 CNAME"
+                )
+            };
+            self.logs.info(
+                "dns",
+                format!("{operator} 更新 {fqdn} 解析已跳过：{message}"),
+            );
+            return Ok(DnsUpdateResult {
+                change_id: String::new(),
+                domain: domain.domain.clone(),
+                fqdn,
+                ips: Vec::new(),
+                changed: 0,
+                secondary_checked: false,
+                skipped: true,
+                message,
+            });
+        }
+        let existing: Vec<CfRecord> = all_records
+            .into_iter()
+            .filter(|record| record.record_type.eq_ignore_ascii_case("A"))
+            .collect();
         let before: Vec<RecordSnapshot> = existing.iter().map(RecordSnapshot::from).collect();
         let before_ips: Vec<String> = existing.iter().map(|r| r.content.clone()).collect();
         let changed = ip_diff_count(&before_ips, &targets);
@@ -471,7 +537,43 @@ impl DnsService {
         .await;
 
         if let Err(err) = apply_result {
+            let raw = err.to_string();
+            let cname_conflict = raw.contains("81054")
+                || raw.contains("A CNAME record with that host")
+                || raw.contains("CNAME record with that host already exists");
             let _ = restore_snapshot(&client, &zone.id, &fqdn, &before, &applied).await;
+            if cname_conflict {
+                // 预检之后仍被并发写入 CNAME：同样按“跳过”处理，避免把一条可
+                // 预期的 DNS 规则冲突当成上游故障反复告警。
+                let target = list_typed_records_retry(&client, &zone.id, None, &fqdn, 1)
+                    .await
+                    .ok()
+                    .and_then(|records| {
+                        records
+                            .into_iter()
+                            .find(|record| record.record_type.eq_ignore_ascii_case("CNAME"))
+                    })
+                    .map(|record| record.content);
+                let message = match target {
+                    Some(target) => format!(
+                        "{fqdn} 已存在 CNAME 记录（→ {target}），Cloudflare 不允许同一主机名同时存在 A 记录，本次写入已回滚"
+                    ),
+                    None => format!(
+                        "{fqdn} 存在同名 CNAME 记录，Cloudflare 不允许同一主机名同时存在 A 记录，本次写入已回滚"
+                    ),
+                };
+                self.logs.warn("dns", message.clone());
+                return Ok(DnsUpdateResult {
+                    change_id: String::new(),
+                    domain: domain.domain.clone(),
+                    fqdn,
+                    ips: Vec::new(),
+                    changed: 0,
+                    secondary_checked: false,
+                    skipped: true,
+                    message,
+                });
+            }
             let message = format!("解析更新失败：{err}；已尝试恢复旧解析");
             self.logs.error("dns", format!("{fqdn} {message}"));
             self.push_change(DnsChange {
@@ -608,6 +710,7 @@ impl DnsService {
             ips: targets,
             changed,
             secondary_checked,
+            skipped: false,
             message,
         })
     }
@@ -1030,6 +1133,7 @@ impl DnsService {
             ips: targets,
             changed,
             secondary_checked: false,
+            skipped: false,
             message,
         })
     }
@@ -1511,7 +1615,11 @@ async fn restore_snapshot(
     before: &[RecordSnapshot],
     applied: &[RecordSnapshot],
 ) -> AppResult<()> {
-    let current = list_records_retry(client, zone_id, fqdn, 2).await.ok();
+    // 按全部类型读取：若写入过程中出现了同名 CNAME，只查 A 记录会误判“记录已
+    // 消失”，从而重复创建 A 记录并再次触发 81054。
+    let current = list_typed_records_retry(client, zone_id, None, fqdn, 2)
+        .await
+        .ok();
     let before_ids: HashSet<&str> = before.iter().map(|r| r.id.as_str()).collect();
     for record in before {
         let exists = current

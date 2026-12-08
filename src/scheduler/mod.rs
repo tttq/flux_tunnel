@@ -216,6 +216,12 @@ pub async fn apply_latest_all(state: Arc<AppState>, trigger: &str) {
                 .update_domain(&domain.id, ips, "scheduler", trigger, false)
                 .await
             {
+                Ok(result) if result.skipped => {
+                    state.logs.info(
+                        "dns",
+                        format!("{} 跳过定时解析更新：{}", domain.domain, result.message),
+                    );
+                }
                 Ok(_) => applied += 1,
                 Err(err) => {
                     state
@@ -281,6 +287,12 @@ pub async fn apply_runs(state: &Arc<AppState>, runs: &[SpeedtestRun], trigger: &
                 .update_domain(&domain.id, ips, operator, trigger, false)
                 .await
             {
+                Ok(result) if result.skipped => {
+                    state.logs.info(
+                        "dns",
+                        format!("{} 跳过自动解析更新：{}", domain.domain, result.message),
+                    );
+                }
                 Ok(_) => dns_ok += 1,
                 Err(err) => {
                     state

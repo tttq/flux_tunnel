@@ -239,6 +239,11 @@
         CFT.setBusy(button, true, '更新中…');
         try {
           const result = await api.dns.update(domainId, { force: !!force });
+          if (result.skipped) {
+            CFT.toast(result.message || '该主机名已由 CNAME 托管，A 记录更新已跳过', 'warn', 8000);
+            await load(false);
+            return true;
+          }
           CFT.toast('解析已更新：' + (result.ips || []).join(', '), 'success', 5500);
           await load(false);
           return true;

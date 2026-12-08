@@ -1,6 +1,6 @@
 # CF 隧道加速工具 · 部署说明
 
-面向 `flux_tunnel` v1.3.4。程序为单二进制 + `static/` 静态资源目录；运行后首次启动会自动创建数据目录、生成配置文件与随机管理员密码。GitHub Release 同时提供 Linux / macOS / Windows 压缩包和飞牛 fnOS FPK 安装包，压缩包与 FPK 均内置对应平台的 cloudflared。项目技术名与发行包名为 `flux_tunnel`，界面显示名仍为「CF 隧道加速工具」。
+面向 `flux_tunnel` v1.3.5。程序为单二进制 + `static/` 静态资源目录；运行后首次启动会自动创建数据目录、生成配置文件与随机管理员密码。GitHub Release 同时提供 Linux / macOS / Windows 压缩包和飞牛 fnOS FPK 安装包，压缩包与 FPK 均内置对应平台的 cloudflared。项目技术名与发行包名为 `flux_tunnel`，界面显示名仍为「CF 隧道加速工具」。
 
 ## 1. 环境要求
 
@@ -43,7 +43,7 @@ docker compose up -d --build
 ## 3. Docker 直接运行
 
 ```bash
-docker build -t flux_tunnel:1.3.4 .
+docker build -t flux_tunnel:1.3.5 .
 docker run -d \
   --name flux_tunnel \
   --restart unless-stopped \
@@ -51,7 +51,7 @@ docker run -d \
   -v "$PWD/data:/app/data" \
   -e CFT_ADMIN_PASSWORD='请替换为强密码' \
   -e CFT_WHITELIST='192.168.1.0/24' \
-  flux_tunnel:1.3.4
+  flux_tunnel:1.3.5
 ```
 
 ## 4. 二进制部署
@@ -246,13 +246,13 @@ FPK 默认生成未签名包，适合手动安装和本地调试；提交飞牛�
 python3 scripts/package_release.py \
   --binary target/release/flux_tunnel \
   --cloudflared vendor/cloudflared-linux-amd64 \
-  --platform linux --arch amd64 --version 1.3.4 --output-dir dist
+  --platform linux --arch amd64 --version 1.3.5 --output-dir dist
 
 # fnOS FPK（需要 fnpack 1.3.4+）
 python3 scripts/build_fnos_fpk.py \
   --binary target/release/flux_tunnel \
   --cloudflared vendor/cloudflared-linux-amd64 \
-  --arch x86 --version 1.3.4 \
+  --arch x86 --version 1.3.5 \
   --fnpack /usr/local/bin/fnpack --output-dir dist
 ```
 

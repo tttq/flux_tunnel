@@ -321,6 +321,7 @@
     switch (status) {
       case 'ok': return { label: '已生效', tone: 'success' };
       case 'partial': return { label: '记录不足', tone: 'warn' };
+      case 'cname': return { label: 'CNAME 托管', tone: 'muted' };
       case 'empty': return { label: '待创建', tone: 'warn' };
       case 'no_zone': return { label: '未匹配 Zone', tone: 'warn' };
       case 'no_token': return { label: '未配置 Token', tone: 'muted' };

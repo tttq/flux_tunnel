@@ -137,7 +137,16 @@ impl Guardian {
                         .update_domain(&domain.id, ips.clone(), "guardian", "guardian", true)
                         .await
                     {
-                        Ok(result) => {
+                        Ok(result) if result.skipped => {
+                            self.logs.info(
+                                "system",
+                                format!(
+                                    "{} 由 CNAME 托管，节点轮换跳过：{}",
+                                    domain.domain, result.message
+                                ),
+                            );
+                        }
+                        Ok(result) if !result.ips.is_empty() => {
                             self.logs.info(
                                 "system",
                                 format!("{} 已切换到备选节点 {}", domain.domain, result.ips[0]),
@@ -152,6 +161,12 @@ impl Guardian {
                                     ),
                                 )
                                 .await;
+                        }
+                        Ok(_) => {
+                            self.logs.warn(
+                                "system",
+                                format!("{} 节点轮换未写入任何 IP，保持当前解析", domain.domain),
+                            );
                         }
                         Err(err) => {
                             self.logs
@@ -381,6 +396,13 @@ impl Guardian {
                     .update_domain(&run.domain_id, ips, "guardian", "guardian-emergency", true)
                     .await
                 {
+                    Ok(result) if result.skipped => this.logs.info(
+                        "system",
+                        format!(
+                            "{} 由 CNAME 托管，紧急更新跳过：{}",
+                            run.domain, result.message
+                        ),
+                    ),
                     Ok(_) => applied += 1,
                     Err(err) => this.logs.error(
                         "system",

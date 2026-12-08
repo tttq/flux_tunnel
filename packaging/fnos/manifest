@@ -10,4 +10,4 @@ desktop_applaunchname=flux_tunnel.main
 service_port=8710
 checkport=true
 ctl_stop=true
-changelog=修复 SaaS 多域名只显示一个、不同 SaaS Zone 反查失败；新增多域名配置档案与「应用/重置加速」；新增 Tunnel 路由保存后自动写入 Proxied CNAME，并提供批量检查/修复入口。
+changelog=修复同名 CNAME 存在时「更新解析」报 Cloudflare 81054：现在自动跳过隧道托管的 CNAME 主机名、回滚后按跳过处理，并在 DNS 列表标注 CNAME 托管。
